@@ -445,12 +445,16 @@ func (q *RetryQueue) persist() {
 	tmp := fmt.Sprintf("%s.tmp.%d", q.cfg.PersistPath, seq)
 	if err := os.WriteFile(tmp, data, 0600); err != nil {
 		q.log.Error("retry queue: write persist file", "error", err)
-		_ = os.Remove(tmp)
+		if err := os.Remove(tmp); err != nil {
+			q.log.Warn("retry queue: remove stale temp file", "path", tmp, "error", err)
+		}
 		return
 	}
 	if err := os.Rename(tmp, q.cfg.PersistPath); err != nil {
 		q.log.Error("retry queue: rename persist file", "error", err)
-		_ = os.Remove(tmp)
+		if err := os.Remove(tmp); err != nil {
+			q.log.Warn("retry queue: remove stale temp file after rename", "path", tmp, "error", err)
+		}
 	}
 }
 

@@ -73,7 +73,9 @@ func (h *APIHandlers) SyncThreatFeed(w http.ResponseWriter, r *http.Request) {
 	// 触发同步（异步执行）。RefreshAll 自带每源错误隔离，失败落在源统计里由读侧报出。
 	go func() {
 		defer h.threatFeedSync.Unlock()
-		_ = h.threatFeeds.RefreshAll(h.threatFeeds.BackgroundContext())
+		if err := h.threatFeeds.RefreshAll(h.threatFeeds.BackgroundContext()); err != nil {
+			h.logger.Warn("threat feed sync failed", "error", err)
+		}
 	}()
 
 	WriteSuccess(w, ThreatFeedSyncResult{
