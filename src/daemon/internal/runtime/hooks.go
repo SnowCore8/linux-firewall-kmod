@@ -12,6 +12,7 @@ type maintenanceHooks struct {
 	retentionDays int
 }
 
+// NewMaintenanceHooks 构造维护钩子集合：定期清理过期封禁、衰减风险向量、刷新情报源。
 func NewMaintenanceHooks(db *persist.DB, logger *slog.Logger) MaintenanceHooks {
 	if db == nil {
 		return nil

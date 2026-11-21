@@ -11,6 +11,7 @@ var (
 	jailStatsMu   sync.RWMutex
 )
 
+// JailRuntimeStats 是单个 jail 的运行期统计快照：解析行数、匹配正则数、识别 IP 数、失败次数与封禁次数。
 type JailRuntimeStats struct {
 	LinesParsed    uint64 `json:"lines_parsed"`
 	RegexMatches   uint64 `json:"regex_matches"`
@@ -35,6 +36,7 @@ func SetActiveJails(jails []Jail) {
 	activeJails = copied
 }
 
+// GetActiveJails 返回当前已注册的活跃 jail 配置列表。
 func GetActiveJails() []Jail {
 	activeJailsMu.RLock()
 	defer activeJailsMu.RUnlock()
@@ -43,6 +45,7 @@ func GetActiveJails() []Jail {
 	return result
 }
 
+// GetJail 按名称查找 jail 配置；未找到时第二个返回值为 false。
 func GetJail(name string) (Jail, bool) {
 	activeJailsMu.RLock()
 	defer activeJailsMu.RUnlock()
@@ -68,6 +71,7 @@ func GetJailStats(name string) (JailRuntimeStats, bool) {
 	return *stats, true
 }
 
+// UpdateJailStats 更新指定 jail 的运行期统计计数器（解析行数、正则数、IP 数、失败次数、封禁次数）。
 func UpdateJailStats(name string, parsed, regexes, ips, failures, bans uint64) {
 	jailStatsMu.Lock()
 	defer jailStatsMu.Unlock()

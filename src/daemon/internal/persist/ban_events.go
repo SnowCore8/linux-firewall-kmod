@@ -8,6 +8,7 @@ import (
 	"time"
 )
 
+// BanEvent 是封禁事件记录：IP、jail、时间戳、原因、持续时间。
 type BanEvent struct {
 	ID       int64  `json:"id"`
 	IP       string `json:"ip"`

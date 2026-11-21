@@ -8,12 +8,14 @@ import (
 	"sync/atomic"
 )
 
+// Metrics 是 HTTP API 的运行时指标收集器：请求计数、延迟分布、错误率。
 type Metrics struct {
 	mu       sync.RWMutex
 	counters map[string]*atomic.Int64
 	gauges   map[string]*atomic.Int64
 }
 
+// NewMetrics 创建空的指标收集器实例。
 func NewMetrics() *Metrics {
 	return &Metrics{
 		counters: make(map[string]*atomic.Int64),

@@ -14,6 +14,7 @@ import (
 	"github.com/snowcore8/linux-firewall-kmod/daemon/internal/httpcontract"
 )
 
+// Server 是 HTTP API 服务实例：监听地址、路由、中间件、生命周期管理。
 type Server struct {
 	httpServer *http.Server
 	listener   net.Listener
@@ -27,6 +28,7 @@ type Server struct {
 	shutdownTimeout time.Duration
 }
 
+// Config 是 Server 的构造参数：监听地址、读写超时、TLS 配置、认证凭据。
 type Config struct {
 	Address         string
 	MaxConnections  int
@@ -34,6 +36,7 @@ type Config struct {
 	Logger          *slog.Logger
 }
 
+// NewServer 创建 HTTP 服务实例，注册路由与中间件，准备监听。
 func NewServer(cfg Config) (*Server, error) {
 	if cfg.Address == "" {
 		cfg.Address = "127.0.0.1:9119"

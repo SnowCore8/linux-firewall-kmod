@@ -10,6 +10,7 @@ import (
 	"github.com/snowcore8/linux-firewall-kmod/daemon/internal/persist"
 )
 
+// NetworkDistribution 是网段维度的攻击分布统计：CIDR 前缀、封禁次数、占比。
 type NetworkDistribution struct {
 	Subnet           string   `json:"subnet"`
 	UniqueIPs        int      `json:"unique_ips"`
@@ -19,6 +20,7 @@ type NetworkDistribution struct {
 	IPs              []string `json:"ips"`
 }
 
+// AnalyzeNetworkDistribution 分析指定天数内的网段攻击分布，返回 Top N 网段。
 func AnalyzeNetworkDistribution(db *persist.DB, days int, limit int) ([]NetworkDistribution, error) {
 	if days <= 0 {
 		days = 7

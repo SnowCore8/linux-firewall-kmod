@@ -24,6 +24,7 @@ type AttackPredictionFinding struct {
 	MedianPeriod float64 `json:"median_period_seconds"`
 }
 
+// JailTrend 是单个 jail 的攻击趋势：最近 7 天与前一 7 天的封禁数对比、变化率。
 type JailTrend struct {
 	JailName string `json:"jail_name"`
 	Trend    string `json:"trend"`
@@ -37,6 +38,7 @@ type JailTrend struct {
 	PredictedAttackers int `json:"predicted_attackers"`
 }
 
+// PredictionSummary 是攻击预测的汇总结果：各 jail 的趋势、高风险 jail 列表、建议动作。
 type PredictionSummary struct {
 	Predictions    []AttackPredictionFinding `json:"predictions"`
 	JailTrends     []JailTrend               `json:"jail_trends"`
@@ -44,6 +46,7 @@ type PredictionSummary struct {
 	Within24hCount int                       `json:"within_24h_count"`
 }
 
+// PredictAttacks 基于历史数据预测未来 24 小时的高风险 jail，返回趋势分析与建议。
 func PredictAttacks(db *persist.DB, limit int) (*PredictionSummary, error) {
 	if limit <= 0 {
 		limit = 15

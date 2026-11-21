@@ -28,6 +28,7 @@ type BanDurationFinding struct {
 	IsSufficient        bool    `json:"is_sufficient"`
 }
 
+// RecommendBanDurations 基于历史攻击频率与持续时间，为每个 jail 推荐最优封禁时长。
 func RecommendBanDurations(db *persist.DB, currentDurations map[string]int64) ([]BanDurationFinding, error) {
 	since := time.Now().AddDate(0, 0, -banDurationWindowDays).Unix()
 	jailStats, err := db.BanDurationStatsSince(since)
@@ -107,6 +108,7 @@ type ThresholdFinding struct {
 	Explanation    string  `json:"explanation"`
 }
 
+// RecommendThresholds 基于误报率与漏报率的平衡，为每个 jail 推荐触发阈值。
 func RecommendThresholds(db *persist.DB, currentThresholds map[string]int) ([]ThresholdFinding, error) {
 	sevenDaysAgo := time.Now().AddDate(0, 0, -thresholdWindowDays).Unix()
 	jailStats, err := db.BanJailStatsSince(sevenDaysAgo)

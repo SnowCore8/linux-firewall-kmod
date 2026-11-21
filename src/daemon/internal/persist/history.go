@@ -7,6 +7,7 @@ import (
 	"time"
 )
 
+// BanHistory 是 IP 的封禁历史：累计封禁次数、首次/末次封禁时间、总封禁时长。
 type BanHistory struct {
 	IP           string `json:"ip"`
 	BanCount     int    `json:"ban_count"`

@@ -9,6 +9,7 @@ type jailEnabledSource struct {
 	states map[string]bool
 }
 
+// NewJailEnabledSource 创建 jail 启用状态的发布-订阅源，供配置热重载通知订阅方。
 func NewJailEnabledSource() JailEnabledSource {
 	return &jailEnabledSource{
 		states: make(map[string]bool),

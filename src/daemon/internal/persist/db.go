@@ -21,6 +21,10 @@ const queryTimeout = 5 * time.Second
 // validName 校验 SQL 标识符（表名/列名），防止 ALTER TABLE 拼接注入。
 var validName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 
+// DB 是持久层的核心句柄，封装 SQLite 连接与风险向量衰减状态。
+//
+// 单实例单连接（MaxOpenConns=1），所有查询串行化以避免 SQLite 的写竞争。
+// riskWeights 由装配方通过 SetRiskVectorWeights 注入，保证库侧衰减与引擎读的是同一份权重。
 type DB struct {
 	conn   *sql.DB
 	logger *slog.Logger
@@ -35,11 +39,14 @@ type DB struct {
 	riskHalfLifeDays float64
 }
 
+// Config 是 DB 的构造参数：数据库文件路径与日志记录器。
 type Config struct {
 	Path   string
 	Logger *slog.Logger
 }
 
+// NewDB 打开（或创建）SQLite 数据库，启用 WAL 模式与外键约束，执行 schema 迁移。
+// 返回的 DB 实例是并发安全的（内部单连接串行化）。
 func NewDB(cfg Config) (*DB, error) {
 	if cfg.Path == "" {
 		return nil, fmt.Errorf("database path required")

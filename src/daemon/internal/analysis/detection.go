@@ -32,6 +32,7 @@ type PeriodicAttackFinding struct {
 	Timestamps []int64 `json:"timestamps"`
 }
 
+// DetectPeriodicAttackers 检测周期性攻击模式：同一 IP 在多个时间窗口重复触发封禁。
 func DetectPeriodicAttackers(db *persist.DB, minEvents int, limit int, eventLimit int) ([]PeriodicAttackFinding, error) {
 	if minEvents < 3 {
 		minEvents = 3
@@ -135,6 +136,7 @@ type CollaborativeAttackFinding struct {
 // MaxWindowIPs 是一条协同读数带出的地址数上限（面板只画前若干项，全量靠 UniqueIPs 报数）。
 const MaxWindowIPs = 10
 
+// DetectCollaborativeAttacks 检测协同攻击：多个 IP 在时间窗口内针对同一目标发起攻击。
 func DetectCollaborativeAttacks(db *persist.DB, windowSeconds int, minIPs int, limit int, eventLimit int) ([]CollaborativeAttackFinding, error) {
 	if windowSeconds <= 0 {
 		windowSeconds = 300

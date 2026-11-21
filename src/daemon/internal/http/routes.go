@@ -246,6 +246,7 @@ func (s *Server) RegisterRoutes(api *APIHandlers) {
 		RequireAuth(api.username, api.password, api.lockout, api.AnalysisIp))
 }
 
+// APIHandlers 是 REST API 的路由处理器集合：封禁、白名单、配置、日志、分析等端点。
 type APIHandlers struct {
 	server          *Server
 	db              *persist.DB
@@ -297,6 +298,7 @@ type APIHandlers struct {
 	statsActivity activityCache
 }
 
+// NewAPIHandlers 创建 API 路由处理器，注入依赖（数据库、内核客户端、配置）。
 func NewAPIHandlers(cfg APIConfig) *APIHandlers {
 	return &APIHandlers{
 		server:            cfg.Server,

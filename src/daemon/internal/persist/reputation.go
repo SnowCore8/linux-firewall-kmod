@@ -6,6 +6,7 @@ import (
 	"time"
 )
 
+// IPReputation 是 IP 的信誉评分：基础分、风险向量、衰减状态、最后更新时间。
 type IPReputation struct {
 	IP          string `json:"ip"`
 	Score       int    `json:"score"`
