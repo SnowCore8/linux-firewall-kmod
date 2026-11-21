@@ -88,9 +88,9 @@ func probeEgressOnce(ctx context.Context, client *http.Client, probeURL string) 
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		// 5xx 与 429 视为探测服务的瞬时故障；其余 4xx 是确定性拒绝。
-		retryable := resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests
+		retryable := resp.StatusCode >= http.StatusInternalServerError || resp.StatusCode == http.StatusTooManyRequests
 		return netip.Addr{}, retryable, fmt.Errorf("geoip: probe returned status %d", resp.StatusCode)
 	}
 
