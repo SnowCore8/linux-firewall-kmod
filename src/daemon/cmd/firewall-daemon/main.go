@@ -460,6 +460,10 @@ func run(args []string) error {
 	// HTTP 服务器：API、SSE、Prometheus 指标。
 	var httpServer *http.Server
 	var sseBroker *http.SSEBroker
+	// 开始伺服推迟到日志源装配完成之后：端点可读必须蕴含 ingest 已 OpenAtEnd
+	// 定位，否则启动窗口内追加的日志行会被当成历史跳过（测试夹具与面板的就绪
+	// 语义都依赖这个顺序）。监听地址为空时保持 nil。
+	var startHTTPServer func()
 	// 配置来源：单文件优先，其次目录。重载器与 PUT /config 必须认同一个来源——目录模式
 	// 会显式清空 cfg.ConfigFile（否则重载只吃其中一个文件），拿它当路径就 stat 到空串，
 	// 每次 SIGHUP 都停在「没有那个文件或目录」，改文件的人以为重载生效了。
@@ -540,41 +544,43 @@ func run(args []string) error {
 			httpServer.RegisterStaticFiles(panelres.StaticFS())
 
 			httpToken := runtime.NewShutdown()
-			sup.Spawn("http-server", httpToken, func() {
-				// Start 只负责伺服；关停由本执行体在自己的令牌上等待，然后调 Stop。
-				// 此前这个令牌没人看，http.Server.Stop 没有调用点，监督器只能等满
-				// 每段 5 秒的超时并记「执行体关停未在超时内完成」，端口在这 5 秒里
-				// 一直被占着，紧接着重启就撞 bind: address already in use。
-				serveDone := make(chan struct{})
-				var serveErr error
-				go func() {
-					defer close(serveDone)
-					serveErr = httpServer.Start()
-					if serveErr != nil {
-						// 监听失败（端口占用等）必须传回主 goroutine 触发优雅关停，
-						// 否则错误只留在日志里，主 goroutine 对此一无所知。
-						logger.Error("HTTP 服务器启动失败", "error", serveErr)
-						requestStop(serveErr)
+			startHTTPServer = func() {
+				sup.Spawn("http-server", httpToken, func() {
+					// Start 只负责伺服；关停由本执行体在自己的令牌上等待，然后调 Stop。
+					// 此前这个令牌没人看，http.Server.Stop 没有调用点，监督器只能等满
+					// 每段 5 秒的超时并记「执行体关停未在超时内完成」，端口在这 5 秒里
+					// 一直被占着，紧接着重启就撞 bind: address already in use。
+					serveDone := make(chan struct{})
+					var serveErr error
+					go func() {
+						defer close(serveDone)
+						serveErr = httpServer.Start()
+						if serveErr != nil {
+							// 监听失败（端口占用等）必须传回主 goroutine 触发优雅关停，
+							// 否则错误只留在日志里，主 goroutine 对此一无所知。
+							logger.Error("HTTP 服务器启动失败", "error", serveErr)
+							requestStop(serveErr)
+						}
+					}()
+					select {
+					case <-serveDone:
+						// Start 自己返回了（监听侧故障）；requestStop 已在 goroutine 内调用，
+						// 主 goroutine 正在走关停流程。
+					case <-httpToken.Done():
+						// 先断两条 SSE 流再关服务器：Shutdown 要等所有活跃连接变空闲，
+						// 而 SSE 连接永远不会空闲——顺序反了就只能等超时。
+						sseBroker.Stop()
+						logStream.Stop()
+						ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+						defer cancel()
+						if err := httpServer.Stop(ctx); err != nil {
+							logger.Warn("HTTP 服务器关停未完全收敛", "error", err)
+						}
+						<-serveDone
 					}
-				}()
-				select {
-				case <-serveDone:
-					// Start 自己返回了（监听侧故障）；requestStop 已在 goroutine 内调用，
-					// 主 goroutine 正在走关停流程。
-				case <-httpToken.Done():
-					// 先断两条 SSE 流再关服务器：Shutdown 要等所有活跃连接变空闲，
-					// 而 SSE 连接永远不会空闲——顺序反了就只能等超时。
-					sseBroker.Stop()
-					logStream.Stop()
-					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-					defer cancel()
-					if err := httpServer.Stop(ctx); err != nil {
-						logger.Warn("HTTP 服务器关停未完全收敛", "error", err)
-					}
-					<-serveDone
-				}
-			})
-			logger.Info("HTTP 服务器已启动", "addr", httpAddr)
+				})
+				logger.Info("HTTP 服务器已启动", "addr", httpAddr)
+			}
 		}
 	}
 
@@ -695,6 +701,12 @@ func run(args []string) error {
 	executor, err := runtime.NewInboundExecutor(&cfg, signals, deps)
 	if err != nil {
 		return fmt.Errorf("装配入站主链路失败: %w", err)
+	}
+
+	// 日志源已全部 OpenAtEnd 定位，此时才对外伺服：监听端口可读意味着
+	// ingest 就绪，启动窗口内追加的日志行不会被当成历史跳过。
+	if startHTTPServer != nil {
+		startHTTPServer()
 	}
 
 	ingestToken := runtime.NewShutdown()
