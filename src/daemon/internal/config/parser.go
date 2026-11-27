@@ -197,10 +197,10 @@ func checkYAMLAliasBomb(content string) error {
 		}
 	}
 	if aliases > maxAliasRefs {
-		return fmt.Errorf("YAML alias references %d exceed limit %d, possible alias bomb", aliases, maxAliasRefs)
+		return fmt.Errorf("YAML 别名引用数 %d 超过上限 %d,可能是别名炸弹", aliases, maxAliasRefs)
 	}
 	if anchors > 0 && aliases > anchors*10 {
-		return fmt.Errorf("YAML aliases %d far exceed anchors %d, possible alias bomb", aliases, anchors)
+		return fmt.Errorf("YAML 别名数 %d 远超锚点数 %d,可能是别名炸弹", aliases, anchors)
 	}
 	return nil
 }
@@ -553,7 +553,7 @@ func checkMaxRetriesCeiling(v uint32, key string) error {
 	if v <= maxRetriesCeiling {
 		return nil
 	}
-	return fmt.Errorf("%s=%d exceeds limit %d: each IP keeps at most %d failure timestamps; threshold also adds peak +%d and internal +%d; larger thresholds are unreachable for these sources",
+	return fmt.Errorf("%s=%d 超过上限 %d: 每个 IP 最多保留 %d 个失败时间戳; 阈值还需加上峰值 +%d 和内部来源 +%d; 更大的阈值对这些来源不可达",
 		key, v, maxRetriesCeiling, detect.MaxTimestampsPerIP, peakHoursAddend, internalSourceAddend)
 }
 
@@ -879,13 +879,13 @@ func ValidateThreatFeedURL(rawURL string) error {
 		return fmt.Errorf("URL 解析失败: %w", err)
 	}
 	if u.Scheme != "https" {
-		return fmt.Errorf("unsupported scheme %q, only https allowed", u.Scheme)
+		return fmt.Errorf("不支持的协议 %q, 只允许 https", u.Scheme)
 	}
 	if u.Hostname() == "" {
 		return fmt.Errorf("URL 缺少主机名")
 	}
 	if !AllowedThreatFeedHost(u.Hostname()) {
-		return fmt.Errorf("hostname not in threat feed allowlist: %s", u.Hostname())
+		return fmt.Errorf("域名不在情报源白名单中: %s", u.Hostname())
 	}
 	return nil
 }

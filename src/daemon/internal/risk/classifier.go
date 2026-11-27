@@ -5,10 +5,10 @@ import "strings"
 // 风险向量增量阈值。
 const (
 	// 扫描判定阈值。
-	scanPortThreshold      = 100   // 端口数超过此值视为端口扫描
-	scanDefaultIncrement   = 3.0   // 默认扫描增量
-	scanPortIncrement      = 10.0  // 端口扫描增量
-	scanTraversalIncrement = 5.0   // 目录遍历增量
+	scanPortThreshold      = 100  // 端口数超过此值视为端口扫描
+	scanDefaultIncrement   = 3.0  // 默认扫描增量
+	scanPortIncrement      = 10.0 // 端口扫描增量
+	scanTraversalIncrement = 5.0  // 目录遍历增量
 
 	// 爆破判定阈值。
 	bruteforceRateThreshold    = 100.0 // 每分钟请求数超过此值视为高频爆破
@@ -21,11 +21,11 @@ const (
 	ddosHighIncrement    = 20.0  // 流量型攻击增量
 
 	// 地理位置判定阈值。
-	geoDefaultIncrement  = 2.0 // 默认地理位置增量
-	geoForeignIncrement  = 3.0 // 境外 IP 增量
+	geoDefaultIncrement = 2.0 // 默认地理位置增量
+	geoForeignIncrement = 3.0 // 境外 IP 增量
 
 	// 集群判定阈值。
-	clusterDefaultIncrement = 3.0 // 默认集群增量
+	clusterDefaultIncrement   = 3.0 // 默认集群增量
 	clusterMaliciousIncrement = 5.0 // 恶意集群增量
 
 	// 封禁判定阈值。
@@ -33,11 +33,10 @@ const (
 	banPermanentIncrement = 10.0 // 永久封禁增量
 
 	// 失败事件判定阈值。
-	failureCountThreshold     = 10   // 失败次数超过此值视为高频
-	failureDefaultIncrement   = 1.0  // 默认失败增量
-	failureHighIncrement      = 5.0  // 高频失败增量
+	failureCountThreshold   = 10  // 失败次数超过此值视为高频
+	failureDefaultIncrement = 1.0 // 默认失败增量
+	failureHighIncrement    = 5.0 // 高频失败增量
 )
-
 
 // toFloat64 把 payload 里的数值统一成 float64。
 //
