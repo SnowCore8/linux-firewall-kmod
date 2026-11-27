@@ -101,11 +101,7 @@ func run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("初始化信号层失败: %w", err)
 	}
-	defer func() {
-		if err := signals.Close(); err != nil {
-			logger.Error("failed to close signal handler", "error", err)
-		}
-	}()
+	defer signals.Close()
 
 	// startedAt 是进程开始装配的时刻：GET /api/v2/stats 的 uptime_seconds 从这里起算，
 	// 而不是 HTTP 服务器构造时刻——读配置、开历史库这些时间也算「启动了多久」。
@@ -310,11 +306,7 @@ func run(args []string) error {
 			logger.Warn("订阅内核 netlink 接收链路失败", "error", serr)
 			transport.Close()
 		} else {
-			defer func() {
-				if err := transport.Close(); err != nil {
-					logger.Error("failed to close transport", "error", err)
-				}
-			}()
+			defer transport.Close()
 			// 健康计数必须在接收回路启动前接好：Send/TryRecv 在热路径上直接读这些句柄，
 			// 且此后再不改写。
 			transport.SetMetrics(kernelMetrics{m: metrics})

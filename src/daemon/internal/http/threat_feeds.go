@@ -74,7 +74,7 @@ func (h *APIHandlers) SyncThreatFeed(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		defer h.threatFeedSync.Unlock()
 		if err := h.threatFeeds.RefreshAll(h.threatFeeds.BackgroundContext()); err != nil {
-			h.logger.Warn("threat feed sync failed", "error", err)
+			h.server.logger.Warn("threat feed sync failed", "error", err)
 		}
 	}()
 
