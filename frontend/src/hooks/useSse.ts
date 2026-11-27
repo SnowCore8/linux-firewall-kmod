@@ -29,6 +29,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { eventsStreamUrl, getSseStatus } from '../api/endpoints'
+import { ApiError } from '../api/client.ts'
 import { emitRefresh } from '../lib/appEvents.ts'
 import { nextSeq } from '../lib/freshness'
 import type {
@@ -176,7 +177,9 @@ export function useEventStream(enabled: boolean): EventStreamResult {
     setState(attemptsRef.current === 0 ? 'connecting' : 'reconnecting')
 
     // 为本次连接生命周期内的 getSseStatus 探测创建 AbortController；
-    // 卸载清理会 abort 它，下一次 connect 会用新实例覆盖
+    // 上一轮探测若还没落地先取消：它的结果属于旧连接，晚到会调度一次多余的
+    // 重连，甚至把本次刚建立的连接再关掉。卸载清理也会 abort 它。
+    statusAbortRef.current?.abort()
     statusAbortRef.current = new AbortController()
 
     const es = new EventSource(eventsStreamUrl())
@@ -300,7 +303,10 @@ export function useEventStream(enabled: boolean): EventStreamResult {
           }
           scheduleReconnect()
         })
-        .catch(() => {
+        .catch((err) => {
+          // 被新一轮 connect()/卸载取消的旧探测不代表网络故障：结果已过时，
+          // 忽略它，避免调度一次多余的重连。
+          if (err instanceof ApiError && err.kind === 'aborted') return
           // 探测本身失败（多半也是断网）：照常退避重连
           if (mountedRef.current && enabledRef.current) scheduleReconnect()
         })
