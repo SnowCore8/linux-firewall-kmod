@@ -13,7 +13,7 @@ if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
             dkms remove -m "$PKG" -v "$VERSION" -k "${kernel_dir##*/}" 2>/dev/null || true
         done
         dkms remove -m "$PKG" -v "$VERSION" --all 2>/dev/null || true
-        rm -rf "/var/lib/dkms/$PKG-$VERSION"
+        rm -rf "/var/lib/dkms/$PKG/$VERSION"
     fi
 
     # 强制清理残留：DKMS updates/ 与手动安装 extra/ 两条路径

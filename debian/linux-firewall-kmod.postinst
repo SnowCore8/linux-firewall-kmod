@@ -20,7 +20,10 @@ find "/var/lib/dkms/$PKG" -maxdepth 1 -xtype l -delete 2>/dev/null || true
 # 同版本重装时先清掉 DKMS 树残留，否则 dkms add 报 "DKMS tree already contains"。
 if dkms status -m "$PKG" -v "$VERSION" 2>/dev/null | grep -q .; then
     dkms remove -m "$PKG" -v "$VERSION" --all 2>/dev/null || true
-    rm -rf "/var/lib/dkms/$PKG-$VERSION"
+    # dkms remove 失败时按 DKMS 的目录布局（<pkg>/<version>）兜底清理，
+    # 并清掉因此悬空的 kernel-* 链接，否则 dkms add 仍会撞已有条目。
+    rm -rf "/var/lib/dkms/$PKG/$VERSION"
+    find "/var/lib/dkms/$PKG" -maxdepth 1 -xtype l -delete 2>/dev/null || true
 fi
 
 # 版本升级时旧模块仍驻留内存；不卸载则 modprobe 被跳过，新编的 .ko 不会生效。
