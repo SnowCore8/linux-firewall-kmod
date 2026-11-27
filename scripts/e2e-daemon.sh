@@ -112,14 +112,18 @@ do_start() {
     [[ -x "$E2E_DAEMON_BIN" ]] || die "守护进程二进制不存在或不可执行：$E2E_DAEMON_BIN（先跑 make daemon）"
     [[ -f "$E2E_KO" ]] || die "内核模块不存在：$E2E_KO（先跑 make kernel-module）"
 
+    # 幂等：重复 start 时先把上一轮残留清干净（含内核租约，见 stop 的说明）。
+    # 必须在端口预检之前做：否则本脚本自己上一轮的 daemon 会被下面的探测当成
+    # 「外部服务占用端口」而拒绝启动。
+    do_stop >/dev/null 2>&1 || true
+
     # 端口先探测再使用：被别的进程占着时应该在起 daemon 之前失败，
     # 而不是等守护进程绑定失败（那种失败只写进日志，表现是「等端口超时」）。
-    if command -v curl >/dev/null 2>&1 && curl -fsS --max-time 2 "http://127.0.0.1:$E2E_PORT/health" >/dev/null 2>&1; then
+    # 用与就绪判定同一个 probe_daemon_http：它不要求 200，4xx/5xx 也算有服务；
+    # 若换成 `curl -f`，当前 daemon 的裸 /health 恒 404，预检会形同虚设。
+    if probe_daemon_http; then
         die "端口 $E2E_PORT 上已有 HTTP 服务在响应，换 E2E_PORT 或先停掉它"
     fi
-
-    # 幂等：重复 start 时先把上一轮残留清干净（含内核租约，见 stop 的说明）
-    do_stop >/dev/null 2>&1 || true
 
     mkdir -p "$E2E_STATE_DIR" /var/lib/firewall
     : >"$JAIL_LOG"
