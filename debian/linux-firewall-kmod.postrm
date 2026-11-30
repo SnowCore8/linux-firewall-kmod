@@ -25,15 +25,15 @@ if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
         depmod -a 2>/dev/null || true
     fi
 
-    # 删除运行时状态目录
-    rm -rf /var/lib/firewall
-
     # dpkg 不会删除非空目录，强制清理文档目录
     rm -rf /usr/share/doc/$PKG
 fi
 
-# purge 时额外删除用户配置与 DKMS 源码
+# purge 时才删除运行时数据、用户配置与 DKMS 源码。
+# /var/lib/firewall 存的是历史库与内核状态快照（卸载重装应保留），
+# 按 Debian 惯例只有 purge 可以删。
 if [ "$1" = "purge" ]; then
+    rm -rf /var/lib/firewall
     rm -rf /etc/firewall
     rm -rf /usr/src/linux-firewall-kmod-*
 fi

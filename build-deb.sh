@@ -49,7 +49,26 @@ rm -rf build/deb
 mkdir -p build/deb
 
 echo "调用 dpkg-buildpackage..."
-dpkg-buildpackage -b -us -uc
+# Debian 的 Build-Depends 按 apt 包名检查，只认发行版安装的 golang-go/nodejs/npm。
+# 开发机常把 Go/Node 装在非 apt 路径（/opt/PATH、nvm 等），工具链齐全时
+# dpkg-checkbuilddeps 仍会误报。这里先看实际命令：齐全就跳过包名检查（-d），
+# 真缺命令则把 dpkg 的原始报错打出来并退出，不掩盖环境问题。
+BUILD_DEPS_FLAG=()
+if ! dpkg-checkbuilddeps >/dev/null 2>&1; then
+    missing_cmds=()
+    for cmd in go node npm dh dpkg-buildpackage; do
+        command -v "$cmd" >/dev/null 2>&1 || missing_cmds+=("$cmd")
+    done
+    if (( ${#missing_cmds[@]} > 0 )); then
+        echo "ERROR: 缺少构建命令: ${missing_cmds[*]}" >&2
+        echo "请安装 debian/control 的 Build-Depends，或把对应工具加入 PATH" >&2
+        dpkg-checkbuilddeps
+        exit 1
+    fi
+    echo "⚠ Debian Build-Depends 未按 apt 包名安装，但 go/node/npm/dh 均在 PATH，跳过包名检查"
+    BUILD_DEPS_FLAG=(-d)
+fi
+dpkg-buildpackage -b -us -uc "${BUILD_DEPS_FLAG[@]}"
 
 # dpkg-buildpackage 固定写到项目根目录的上一级；搬到 build/deb 并恢复既有文件名契约
 # （scripts/deploy.sh 与 release.yml 都按 linux-firewall-kmod-*.deb 查找）。

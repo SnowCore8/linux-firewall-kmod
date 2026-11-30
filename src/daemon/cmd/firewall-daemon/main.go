@@ -58,6 +58,10 @@ const daemonPIDFile = "/run/firewall-daemon.pid"
 // 关停回报按这个名字判断执行体是否真的退出：没退出时不能释放它的 fd。
 const ingestExecutorName = "ingest"
 
+// kernelReactorName 是内核接收回路在 Supervisor 里的登记名。
+// 与 ingest 同理：超时未退出时不能关闭它正在使用的 transport fd。
+const kernelReactorName = "kernel-reactor"
+
 func main() {
 	if err := run(os.Args); err != nil {
 		fmt.Fprintf(os.Stderr, "firewall-daemon: %v\n", err)
@@ -296,6 +300,10 @@ func run(args []string) error {
 	var kernelClient *kernel.Client
 	var kernelRouter *kernel.Router
 	var kernelEvents <-chan kernel.Incoming
+	// closeTransport 只在接收回路确认退出后置为 true 的清理动作：超时路径下
+	// reactor 仍可能阻塞在 recv/poll 上，提前 Close 会关闭一个正在被使用的 fd，
+	// 且 fd 号可能已被复用。进程随后退出，未释放的 fd 由内核回收。
+	closeTransport := false
 	transport, err := kernel.OpenTransport()
 	if err != nil {
 		logger.Warn("打开内核 netlink 链路失败，内核交互功能不可用", "error", err)
@@ -306,7 +314,12 @@ func run(args []string) error {
 			logger.Warn("订阅内核 netlink 接收链路失败", "error", serr)
 			transport.Close()
 		} else {
-			defer transport.Close()
+			closeTransport = true
+			defer func() {
+				if closeTransport {
+					transport.Close()
+				}
+			}()
 			// 健康计数必须在接收回路启动前接好：Send/TryRecv 在热路径上直接读这些句柄，
 			// 且此后再不改写。
 			transport.SetMetrics(kernelMetrics{m: metrics})
@@ -318,7 +331,7 @@ func run(args []string) error {
 					logger.Error("内核 netlink 链路断开，请求终止进程", "error", linkErr)
 					requestStop(fmt.Errorf("内核 netlink 链路断开: %w", linkErr))
 				}))
-			sup.Spawn("kernel-reactor", reactorToken, reactor.Run)
+			sup.Spawn(kernelReactorName, reactorToken, reactor.Run)
 			kernelClient = kernel.NewClient(transport, router)
 			logger.Info("内核 netlink 链路已就绪")
 		}
@@ -687,7 +700,7 @@ func run(args []string) error {
 		ThreatIntel: intel,
 		Sink:        banSinkForDaemon,
 		Stats:       newStatsSink(logger, metrics),
-		Hooks:       runtime.NewMaintenanceHooks(historyDB, logger),
+		Hooks:       runtime.NewMaintenanceHooks(historyDB, logger, cfg.HistoryRetentionDays),
 		Reloader:    runtime.NewFileReloader(configSource, parsed.Strict, logger),
 		// 配置一变就同步到内核：手工编辑文件、SIGHUP、SIGUSR1 都只经过执行体，
 		// 少这一条那些路径改的值永远上不了内核（与 PUT /config 共用同一个出口实例）。
@@ -729,7 +742,19 @@ func run(args []string) error {
 		requestStop(nil)
 	}()
 
-	<-stopCh
+	// 入站执行体的致命错误（poll/inotify 等无法恢复的故障）只置位 terminate，
+	// 不经过 requestStop：只等 stopCh 会让进程带着死掉的采集链路继续伺服/health，
+	// systemd 也看不到退出、不会重启。两条通道都等，正常关停先关 stopCh，据此区分。
+	select {
+	case <-stopCh:
+	case <-terminate.Done():
+		select {
+		case <-stopCh:
+			// requestStop 已同时关闭两条通道，属正常关停路径。
+		default:
+			requestStop(fmt.Errorf("入站主链路异常退出"))
+		}
+	}
 	logger.Info("收到终止，开始优雅关停")
 
 	// 关停顺序固定：先按登记逆序停掉各执行体（入站主链路 → 内核接收回路），再让
@@ -738,6 +763,9 @@ func run(args []string) error {
 	for _, res := range sup.Shutdown(5 * time.Second) {
 		if res.Outcome != runtime.Joined {
 			logger.Warn("执行体关停未在超时内完成", "name", res.Name, "outcome", res.Outcome)
+			if res.Name == kernelReactorName {
+				closeTransport = false
+			}
 			continue
 		}
 		if res.Name == ingestExecutorName {

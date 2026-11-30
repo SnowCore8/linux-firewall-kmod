@@ -17,6 +17,7 @@
  *   wl_lock         (spin_lock_bh)
  *   rate_locks[bkt] (spin_lock_bh)
  *     └─ rate_slot_lock 唯一允许的嵌套：建速率条目时「探测空槽 + 发布」必须原子
+ *          └─ fw_rate_cpu_slot.port_lock：发布槽位内容时保护 seen_ports 与 entry
  *   flood_lock      (spin_lock_bh)
  *   stats 表锁      (spin_lock_bh，仅 flush/惰性建条目)
  *
@@ -27,7 +28,8 @@
  *          fw_ban_flood_allow() 获取 flood_lock。flood_lock 必须是叶子锁，
  *          其临界区内不得再获取任何锁，否则破坏此嵌套并引入死锁。
  *   - 除上述两对外，任意两把锁**不得嵌套持有**；需要跨表操作时先释放再取。
- *   - 热路径（软中断）不持有其中任何一把（速率桶锁仅在建条目的冷路径取）。
+ *   - 热路径（软中断）只取 fw_rate_cpu_slot.port_lock（每包一次、无竞争、只保护
+ *     本 CPU 槽的端口去重集合）；速率桶锁仍只在校建条目的冷路径取。
  *   - 删除路径一律 hlist_del_rcu + call_rcu，锁只保护链表的增删与遍历边界。
  */
 
@@ -103,7 +105,7 @@
  *
  * 速率槽是「一条目占一槽」，所以 FW_RATE_CPU_SLOTS 就是**同时在跟踪的源地址数**
  * 硬上限（比 fw_max_rate_entries 更靠前）：槽位由 per-CPU 内存支付，512 槽约
- * 每 CPU 84 KB（槽结构 168 B），128 槽时为 21 KB，故按 FW_RATE_CHUNK_SLOTS
+ * 每 CPU 88 KB（槽结构约 176 B），128 槽时为 22 KB，故按 FW_RATE_CHUNK_SLOTS
  * 分块申请。上限之上的新源按契约
  * 「满则放行」，由 rate_slot_spill 观测；空闲槽由回收工作项（fw_rate.c）在
  * 静默超过保留时长后释放。
@@ -349,6 +351,10 @@ struct fw_rate_cpu_slot {
   u8 seen_port_n;
   u8 port_scan_counted;
   union fw_addr addr;
+  /* 保护 seen_ports/seen_port_n/port_scan_counted：热路径只写本 CPU 槽，但窗口
+   * 滚动者会跨 CPU 汇总并清零这些字段。entry 的发布/摘除不走此锁，分别用
+   * rcu_assign_pointer 与 cmpxchg（清槽回调在 IPI 上下文，不能取锁）。 */
+  spinlock_t port_lock;
   struct fw_rate_node __rcu *entry;
   atomic64_t packets;
   atomic64_t bytes;

@@ -224,6 +224,9 @@ export default function Logs() {
   const connect = useCallback(() => {
     closeStream()
     setLiveState(attemptsRef.current === 0 ? 'connecting' : 'reconnecting')
+    // 上一轮探测若还没落地先取消：它的结果属于旧连接，晚到会再调度一次重连，
+    // 把用户刚重连上的流又关掉（与 useSse.ts 的同一处修复保持一致）。
+    statusAbortRef.current?.abort()
     statusAbortRef.current = new AbortController()
     const es = new EventSource(logsStreamUrl())
     esRef.current = es

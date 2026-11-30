@@ -168,9 +168,12 @@ func logRejectedPrefixes(source string, rejected int) {
 
 // parseIPList 解析纯 IP 列表（每行一个 IP 或 CIDR）。
 func parseIPList(data []byte, source, category string, confidence float64, expiresAt time.Time) ([]FeedEntry, error) {
-	var entries []FeedEntry
+	sink := newEntrySink(source)
 	rejected := 0
 	err := forEachLine(data, func(raw string) {
+		if sink.full() {
+			return
+		}
 		line := strings.TrimSpace(raw)
 		if line == "" || strings.HasPrefix(line, "#") {
 			return
@@ -189,14 +192,14 @@ func parseIPList(data []byte, source, category string, confidence float64, expir
 			rejected++
 		}
 		if ok {
-			entries = append(entries, entry)
+			sink.add(entry)
 		}
 	})
 	if err != nil {
 		return nil, err
 	}
 	logRejectedPrefixes(source, rejected)
-	return entries, nil
+	return sink.finish(), nil
 }
 
 // IpsumSource 是 IPsum 情报源适配器。
@@ -221,9 +224,12 @@ func (s *IpsumSource) URL() string { return s.url }
 // ipsum 格式为 `IP\tCOUNT`（如 `45.148.10.151\t10`），需先按 Tab 分割取 IP 部分。
 func (s *IpsumSource) Parse(data []byte) ([]FeedEntry, error) {
 	expiresAt := time.Now().Add(25 * time.Hour)
-	var entries []FeedEntry
+	sink := newEntrySink(s.Name())
 	rejected := 0
 	err := forEachLine(data, func(raw string) {
+		if sink.full() {
+			return
+		}
 		line := strings.TrimSpace(raw)
 		if line == "" || strings.HasPrefix(line, "#") {
 			return
@@ -240,12 +246,12 @@ func (s *IpsumSource) Parse(data []byte) ([]FeedEntry, error) {
 			rejected++
 		}
 		if ok {
-			entries = append(entries, entry)
+			sink.add(entry)
 		}
 	})
 	if err != nil {
 		return nil, err
 	}
 	logRejectedPrefixes(s.Name(), rejected)
-	return entries, nil
+	return sink.finish(), nil
 }

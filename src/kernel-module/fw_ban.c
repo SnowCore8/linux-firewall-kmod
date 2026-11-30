@@ -587,7 +587,7 @@ int fw_ban_try_add(u8 af, const void *addr, u8 prefix_len, u32 duration_secs,
 
   if (!addr || (af != FW_AF_INET && af != FW_AF_INET6))
     return -EINVAL;
-  if (!fw_ban_prefix_valid(af, prefix_len))
+  if (!fw_ban_prefix_valid(af, prefix_len) || prefix_len == 0)
     return -EINVAL;
   if (!fw_addr_is_valid(af, addr))
     return -EINVAL;
@@ -704,7 +704,8 @@ int fw_ban_restore(u8 af, const void *addr, u8 prefix_len, u32 duration_secs,
 
   if (!addr || (af != FW_AF_INET && af != FW_AF_INET6))
     return -EINVAL;
-  if (!fw_ban_prefix_valid(af, prefix_len))
+  /* /0 覆盖全部地址，恢复一条历史状态就能把整机流量丢光；与新增路径同口径拒绝。 */
+  if (!fw_ban_prefix_valid(af, prefix_len) || prefix_len == 0)
     return -EINVAL;
 
   return fw_ban_insert(af, addr, prefix_len, duration_secs, reason, jail, true,

@@ -702,6 +702,9 @@ def _const_value(src: str, name: str) -> int | None:
     if not m:
         return None
     expr = m.group(1).split("//")[0].strip()
+    if "**" in expr:
+        # 幂运算不在需要的表达式集合里，却能让 9**9**9 这种常量把校验拖死。
+        return None
     if not re.fullmatch(r"[\d\s_+\-*/()]+", expr):
         return None
     try:
@@ -1410,8 +1413,8 @@ def check_types_frontend(contract: dict) -> list[str]:
     ts = parse_ts_interfaces(read(TS_TYPES))
     checked = 0
     for name, decl in contract["types"].items():
-        if decl["kind"] == "request":
-            continue  # 请求体由 endpoints.ts 的泛型参数体现，不单独在 types.ts 重复声明
+        # 请求体同样要在 types.ts 核对：endpoints.ts 的泛型参数 import 的就是这里的
+        # 同名 interface，改名/改字段时前端不会自动跟着契约走，跳过这一层等于门禁空转。
         if decl.get("inline"):
             continue  # 内联形状在前端由调用点就地声明，不做跨层字段核对
         # 前端 interface 名可与 Go 结构体名不同（契约用 ts_name 显式声明）

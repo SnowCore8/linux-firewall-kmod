@@ -486,3 +486,45 @@ func TestGetConfigSnapshotsClusterTogglesUnderLock(t *testing.T) {
 	}()
 	wg.Wait()
 }
+
+// TestUpdateConfigPersistsFeatureToggleOnly 回归「只提交功能开关」的请求。
+//
+// 功能开关不属于 webui 段：旧实现用 applyWebuiUpdate 的 fileBacked 判断空 body，
+// 只带 risk_engine_enabled 的 PUT 会被当成空 body 短路——回 200，但文件与内存都没变，
+// 面板开关随即弹回。
+func TestUpdateConfigPersistsFeatureToggleOnly(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	original := "defaults:\n  max_retries: 3\n  findtime: 600\n  ban_time: 600\n" +
+		"risk_engine:\n  enabled: true\n" +
+		"threat_feeds:\n  enabled: true\n" +
+		"jails:\n  sshd:\n    enabled: true\n    log_files:\n      - /var/log/auth.log\n"
+	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+		t.Fatalf("预置配置文件失败: %v", err)
+	}
+	live := config.Default()
+	s, _ := newTestServer(t, func(cfg *APIConfig) {
+		cfg.GetConfigPath = func() string { return path }
+		cfg.GetCurrentConfig = func() *config.Config { return &live }
+		cfg.KernelConfig = &recordingKernelConfig{}
+	})
+
+	w := authedSend(t, s, http.MethodPut, "/api/v2/config", "application/json", `{"risk_engine_enabled":false}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("PUT /config 状态码 %d，期望 200（body=%s）", w.Code, truncate(w.Body.Bytes()))
+	}
+	if live.RiskEngine.Enabled {
+		t.Error("活配置的 RiskEngine.Enabled 仍为 true，功能开关没有写进内存")
+	}
+
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("读取落盘配置失败: %v", err)
+	}
+	probe := config.Default()
+	if err := config.ParseConfig(string(content), &probe); err != nil {
+		t.Fatalf("重新解析落盘配置失败: %v", err)
+	}
+	if probe.RiskEngine.Enabled {
+		t.Error("落盘配置的 RiskEngine.Enabled 仍为 true，功能开关没有持久化")
+	}
+}

@@ -5,12 +5,15 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/snowcore8/linux-firewall-kmod/daemon/internal/httpcontract"
 )
@@ -180,7 +183,7 @@ func parseLogLineTime(line string) (time.Time, bool) {
 // 行号显示给用户，用户拿它去 grep 同一个文件。整份扫描的代价与文件大小成正比，这是
 // total_lines 与真实行号唯一诚实的算法。
 func forEachLogLine(path string, visit func(lineNumber uint64, text string) (bool, error)) error {
-	f, err := os.Open(path)
+	f, err := openLogFileNoFollow(path)
 	if err != nil {
 		return err
 	}
@@ -286,7 +289,7 @@ func (h *APIHandlers) StreamLogs(w http.ResponseWriter, r *http.Request) {
 
 	streamSSE(w, r, h.logStream,
 		func(out chan []byte) bool {
-			f, err := os.Open(logFile)
+			f, err := openLogFileNoFollow(logFile)
 			if err != nil {
 				logger.Warn("日志流打开文件失败", "path", logFile, "error", err)
 				return false
@@ -307,6 +310,29 @@ func (h *APIHandlers) StreamLogs(w http.ResponseWriter, r *http.Request) {
 				"max_connections": h.logStream.Max(),
 			})
 		})
+}
+
+// openLogFileNoFollow 打开日志文件：O_NOFOLLOW 且只接受普通文件。
+//
+// 采集侧（internal/ingest）对同一路径已经是这个口径；日志流再用 os.Open 跟随链接，
+// 就能在路径被换成 `ln -s /etc/shadow` 后把目标文件尾部推给已认证的浏览器。
+// O_NONBLOCK 防止路径被换成 FIFO 时 open 永久阻塞；对普通文件不改变读语义。
+func openLogFileNoFollow(path string) (*os.File, error) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	file := os.NewFile(uintptr(fd), path)
+	meta, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	if !meta.Mode().IsRegular() {
+		_ = file.Close()
+		return nil, fmt.Errorf("日志路径不是普通文件: %s", path)
+	}
+	return file, nil
 }
 
 // logTailSource 是日志流当前跟随的文件句柄与路径。
@@ -344,7 +370,7 @@ func (s *logTailSource) stale() bool {
 
 // reopen 换到路径当前指向的文件；失败时保留旧句柄，下一拍再试。
 func (s *logTailSource) reopen(logger *slog.Logger) bool {
-	next, err := os.Open(s.path)
+	next, err := openLogFileNoFollow(s.path)
 	if err != nil {
 		logger.Debug("轮转后重开日志文件失败，沿用旧句柄", "path", s.path, "error", err)
 		return false

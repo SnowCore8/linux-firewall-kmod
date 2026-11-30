@@ -289,6 +289,19 @@ func (f *Facts) touchLocked(ip string) (*factsEntry, *factsEntry) {
 	return e, evicted
 }
 
+// currentOrReaddLocked 返回索引中该 IP 的当前条目；锁外读库期间条目被逐出时重新挂回。
+//
+// 调用方在解锁读库后必须按「索引里的现条目」应用结果，否则会把更新写到孤儿上：
+// 逐出路径已按 pending=0 落过盘，孤儿上的扣分再也不会被 Flush 摘到。重新挂回会像
+// touchLocked 一样按容量逐出最久未用项，返回的第二个值由调用方在锁外 writeBack。
+// 调用方必须持有 f.mu。
+func (f *Facts) currentOrReaddLocked(ip string) (*factsEntry, *factsEntry) {
+	if cur, ok := f.index[ip]; ok {
+		return cur.Value.(*factsEntry), nil
+	}
+	return f.touchLocked(ip)
+}
+
 // loadScoreLocked 标记条目已加载信誉分（仅设置标志，不做 I/O）。
 // 幂等：已加载则不重复刷新 scoreLoadedAt，否则 reloadScores 永远看不到过期条目。
 func (f *Facts) loadScoreLocked(e *factsEntry) {
@@ -476,11 +489,10 @@ func (f *Facts) RecordFailure(addr netip.Addr) {
 	f.loadScoreFromDB(e)
 
 	// 主路径：应用扣分（持锁）。
+	var readded *factsEntry
 	f.mu.Lock()
-	// 条目可能在解锁期间被逐出并替换，重新获取索引中的当前条目。
-	if cur, ok := f.index[key(addr)]; ok {
-		e = cur.Value.(*factsEntry)
-	}
+	// 条目可能在解锁期间被逐出：重新挂回，扣分不能写在孤儿上。
+	e, readded = f.currentOrReaddLocked(key(addr))
 	if e.score > f.penalty {
 		e.score -= f.penalty
 	} else {
@@ -514,6 +526,9 @@ func (f *Facts) RecordFailure(addr netip.Addr) {
 	// 逐出落盘在锁外执行，避免持锁期间做 DB I/O 阻塞其他缓存操作
 	if evicted != nil {
 		f.writeBack(evicted)
+	}
+	if readded != nil {
+		f.writeBack(readded)
 	}
 }
 
@@ -597,14 +612,16 @@ func (f *Facts) ReputationScore(addr netip.Addr) uint32 {
 	f.mu.Unlock()
 	// 数据库读取在锁外完成，避免阻塞判定主链路。
 	f.loadScoreFromDB(e)
+	var readded *factsEntry
 	f.mu.Lock()
-	if cur, ok := f.index[key(addr)]; ok {
-		e = cur.Value.(*factsEntry)
-	}
+	e, readded = f.currentOrReaddLocked(key(addr))
 	score := e.score
 	f.mu.Unlock()
 	if evicted != nil {
 		f.writeBack(evicted)
+	}
+	if readded != nil {
+		f.writeBack(readded)
 	}
 	return score
 }
@@ -617,14 +634,16 @@ func (f *Facts) PriorBanCount(addr netip.Addr) uint32 {
 	f.mu.Unlock()
 	// 数据库读取在锁外完成，避免阻塞判定主链路。
 	f.loadBansFromDB(e)
+	var readded *factsEntry
 	f.mu.Lock()
-	if cur, ok := f.index[key(addr)]; ok {
-		e = cur.Value.(*factsEntry)
-	}
+	e, readded = f.currentOrReaddLocked(key(addr))
 	bans := e.bans
 	f.mu.Unlock()
 	if evicted != nil {
 		f.writeBack(evicted)
+	}
+	if readded != nil {
+		f.writeBack(readded)
 	}
 	return bans
 }
@@ -656,11 +675,10 @@ func (f *Facts) NoteBan(addr netip.Addr) {
 	f.loadBansFromDB(e)
 
 	// 主路径：应用封禁同步（持锁）。
+	var readded *factsEntry
 	f.mu.Lock()
-	// 条目可能在解锁期间被逐出并替换，重新获取索引中的当前条目。
-	if cur, ok := f.index[ip]; ok {
-		e = cur.Value.(*factsEntry)
-	}
+	// 条目可能在解锁期间被逐出：重新挂回，同步不能写在孤儿上。
+	e, readded = f.currentOrReaddLocked(ip)
 	if hadBansFromDB || f.db == nil {
 		e.bans++
 	}
@@ -674,6 +692,9 @@ func (f *Facts) NoteBan(addr netip.Addr) {
 	f.mu.Unlock()
 	if evicted != nil {
 		f.writeBack(evicted)
+	}
+	if readded != nil {
+		f.writeBack(readded)
 	}
 	// 封禁也是风险维度之一；引擎未启用时 RecordRiskEvent 是空操作。
 	f.RecordRiskEvent(addr, risk.EventBan, 1.0)

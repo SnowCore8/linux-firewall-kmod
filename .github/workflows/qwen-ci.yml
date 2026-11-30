@@ -25,6 +25,9 @@ on:
 
 permissions:
   contents: 'read'
+  # 未配置 App 时「Report a red main」会退回 GITHUB_TOKEN 开 issue；只给 read
+  # 时这一步必然 403，主干变红就留不下任何记录。fork PR 的写权限会被平台自动收回。
+  issues: 'write'
 
 # 同一张 PR 连续推几次，只跑最后一次。取消了也算不通过之前的那次运行，
 # 不会让闸门拿着旧结果放行。

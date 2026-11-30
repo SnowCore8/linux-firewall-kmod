@@ -5,9 +5,12 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"log/slog"
 	"net/netip"
 	"strings"
 	"time"
+
+	"github.com/snowcore8/linux-firewall-kmod/daemon/internal/threatfeeds/sources"
 )
 
 // maxFeedLineBytes 是情报源的单行上限：1 MiB。
@@ -67,8 +70,14 @@ func forEachFeedLine(data []byte, visit func(line []byte)) error {
 // 忽略空行和注释行（# 开头）。
 func ParseIPList(data []byte, sourceName, category string, confidence float64, expiresAt time.Time) ([]FeedEntry, error) {
 	var entries []FeedEntry
+	truncated := false
 
 	err := forEachFeedLine(data, func(raw []byte) {
+		// 与源适配器同一上限：响应体上限只约束字节数，一行一个 IP 能产出上千万条。
+		if len(entries) >= sources.MaxEntriesPerSource {
+			truncated = true
+			return
+		}
 		line := strings.TrimSpace(string(raw))
 		if line == "" || strings.HasPrefix(line, "#") {
 			return
@@ -114,6 +123,10 @@ func ParseIPList(data []byte, sourceName, category string, confidence float64, e
 
 	if err != nil {
 		return nil, err
+	}
+	if truncated {
+		slog.Warn("情报源条目数达到解析上限，超出部分已丢弃",
+			"source", sourceName, "limit", sources.MaxEntriesPerSource)
 	}
 	return entries, nil
 }

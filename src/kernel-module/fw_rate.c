@@ -14,11 +14,12 @@
  *      「窗口滚动时（持桶锁的那个 CPU）汇总各 CPU 槽位并清零」一致。跨 CPU 写
  *      只发生在每次窗口滚动一次，不在每包路径上。
  *
- *   3. **热路径无自旋锁**。旧实现在「窗口未过期」的快速路径上只要 dst_port > 0
- *      就取速率桶锁去更新 seen_ports（最多 32 项线性扫描）。这里端口去重集合在
- *      per-CPU 槽，条目上的并集只由滚动者合并。桶锁只在**建条目**时取一次。
+ *   3. **热路径只取每槽 port_lock**。旧实现在「窗口未过期」的快速路径上只要
+ *      dst_port > 0 就取速率桶锁更新 seen_ports（最多 32 项线性扫描）。这里端口
+ *      去重集合在 per-CPU 槽；滚动者要跨 CPU 汇总并清零，写入侧必须与它互斥，
+ *      故每槽一把只在本 CPU 取的锁（平时无竞争）。速率桶锁只在**建条目**时取一次。
  *
- * 无锁热路径的正确性要点：
+ * 热路径的正确性要点：
  *   - 条目自带固定槽下标 slot_idx，热路径只写 slots[slot_idx]。同一条目的所有包
  *     永远落在同一组槽位上，因此不存在「条目在槽间漂移」或需要重绑的情形。
  *   - 条目建立时在每 CPU 的 slots[slot_idx] 写入 entry 指针（此后不再改变），
@@ -171,20 +172,18 @@ static void fw_rate_clear_slots_this_cpu(void *info) {
   for (i = 0; i < FW_RATE_CPU_SLOTS; i++) {
     struct fw_rate_cpu_slot *s = fw_rate_this_slot((u16)i);
 
-    if (victim && rcu_access_pointer(s->entry) != victim)
-      continue;
-
-    atomic64_set(&s->packets, 0);
-    atomic64_set(&s->bytes, 0);
-    atomic64_set(&s->syn, 0);
-    atomic64_set(&s->udp, 0);
-    atomic64_set(&s->icmp, 0);
-    atomic64_set(&s->ack, 0);
-    atomic64_set(&s->rst, 0);
-    atomic64_set(&s->fin, 0);
-    smp_store_release(&s->entry, NULL);
-    s->seen_port_n = 0;
-    s->port_scan_counted = 0;
+    /*
+     * 回调跑在 IPI 上下文，不能取 port_lock：热路径可能正持着它被本 IPI 打断，
+     * 这里再自旋就是死锁。只做原子的 pointer 摘除：
+     *   - victim 时用 cmpxchg：若槽已被 fw_rate_create 重新发布，比较失败即不动
+     *     新条目（「读后写 NULL」会把新条目抹掉）。
+     *   - 其余字段全部交给 fw_rate_publish_slots 在下次发布时整体重置。清理晚于
+     *     发布执行会覆盖新条目的计数，故这里一个字段都不碰。
+     */
+    if (victim)
+      cmpxchg(&s->entry, victim, NULL);
+    else
+      rcu_assign_pointer(s->entry, NULL);
   }
 }
 
@@ -216,20 +215,10 @@ static void fw_rate_reclaim_slots_this_cpu(void *info) {
     if (n->slot_idx >= FW_RATE_CPU_SLOTS)
       continue;
     s = fw_rate_this_slot(n->slot_idx);
-    if (rcu_access_pointer(s->entry) != n)
-      continue; /* 已被别的路径清掉，不动别人的槽 */
 
-    atomic64_set(&s->packets, 0);
-    atomic64_set(&s->bytes, 0);
-    atomic64_set(&s->syn, 0);
-    atomic64_set(&s->udp, 0);
-    atomic64_set(&s->icmp, 0);
-    atomic64_set(&s->ack, 0);
-    atomic64_set(&s->rst, 0);
-    atomic64_set(&s->fin, 0);
-    smp_store_release(&s->entry, NULL);
-    s->seen_port_n = 0;
-    s->port_scan_counted = 0;
+    /* 同 fw_rate_clear_slots_this_cpu：IPI 上下文不取锁，只原子摘指针；
+     * 槽位残余计数/端口集合由下一次 fw_rate_publish_slots 整体重置。 */
+    cmpxchg(&s->entry, n, NULL);
   }
 }
 
@@ -404,6 +393,19 @@ int fw_rate_init(void) {
     }
   }
 
+  /* 槽锁必须在使用前逐 CPU 初始化；alloc_percpu 的零值不能代替 spin_lock_init */
+  for (i = 0; i < FW_RATE_CPU_CHUNKS; i++) {
+    int cpu;
+
+    for_each_possible_cpu(cpu) {
+      struct fw_rate_pcpu_chunk *chunk = per_cpu_ptr(fw_info.rate_pcpu[i], cpu);
+      u32 j;
+
+      for (j = 0; j < FW_RATE_CHUNK_SLOTS; j++)
+        spin_lock_init(&chunk->slots[j].port_lock);
+    }
+  }
+
   /* 新分配的 per-CPU 块已清零；显式清一遍以防复用残留 */
   on_each_cpu(fw_rate_clear_slots_this_cpu, NULL, 1);
 
@@ -466,6 +468,8 @@ static void fw_rate_publish_slots(struct fw_rate_node *n) {
   for_each_possible_cpu(cpu) {
     struct fw_rate_cpu_slot *s = fw_rate_slot_on((unsigned int)cpu, n->slot_idx);
 
+    /* 与清槽回调的 cmpxchg 串行：字段初始化 + entry 发布必须是一段原子替换 */
+    spin_lock_bh(&s->port_lock);
     atomic64_set(&s->packets, 0);
     atomic64_set(&s->bytes, 0);
     atomic64_set(&s->syn, 0);
@@ -480,6 +484,7 @@ static void fw_rate_publish_slots(struct fw_rate_node *n) {
     s->port_scan_counted = 0;
     s->last_activity = jiffies;
     rcu_assign_pointer(s->entry, n);
+    spin_unlock_bh(&s->port_lock);
   }
 }
 
@@ -569,8 +574,16 @@ static void fw_rate_roll(struct fw_rate_node *n, unsigned long now) {
     struct fw_rate_cpu_slot *s = fw_rate_slot_on((unsigned int)cpu, n->slot_idx);
     u8 i;
 
-    if (rcu_access_pointer(s->entry) != n)
+    /*
+     * 逐槽取锁：热路径在同一把锁内追加 seen_ports，若不互斥，汇总读到一半时
+     * 被清零/重写，扫描端口会整批丢失。锁只在本窗口结算时跨 CPU 取一次，
+     * 平时无竞争。
+     */
+    spin_lock_bh(&s->port_lock);
+    if (rcu_access_pointer(s->entry) != n) {
+      spin_unlock_bh(&s->port_lock);
       continue;
+    }
 
     cur_packets += (u64)atomic64_xchg(&s->packets, 0);
     cur_bytes += (u64)atomic64_xchg(&s->bytes, 0);
@@ -597,6 +610,7 @@ static void fw_rate_roll(struct fw_rate_node *n, unsigned long now) {
     }
     s->seen_port_n = 0;
     s->port_scan_counted = 0;
+    spin_unlock_bh(&s->port_lock);
   }
 
   atomic64_set(&n->smoothed_pps, fw_ewma(fw_pps(cur_packets, elapsed),
@@ -791,11 +805,15 @@ const char *fw_rate_observe(u8 af, const void *addr, u32 packet_len, u8 protocol
     break;
   }
 
-  /* 端口去重：只写本 CPU 槽（旧实现在此处取桶锁） */
+  /*
+   * 端口去重：只写本 CPU 槽。槽锁必须取——窗口滚动者会跨 CPU 汇总并清零这一组
+   * 字段；锁是每槽一把，平时只有本 CPU 取，冲突面远小于旧的桶锁。
+   */
   if (dst_port) {
     u8 i;
     bool dup = false;
 
+    spin_lock_bh(&s->port_lock);
     for (i = 0; i < s->seen_port_n && i < PORT_SCAN_SEEN_MAX; i++) {
       if (s->seen_ports[i] == dst_port) {
         dup = true;
@@ -804,6 +822,7 @@ const char *fw_rate_observe(u8 af, const void *addr, u32 packet_len, u8 protocol
     }
     if (!dup && s->seen_port_n < PORT_SCAN_SEEN_MAX)
       s->seen_ports[s->seen_port_n++] = dst_port;
+    spin_unlock_bh(&s->port_lock);
   }
 
   /*

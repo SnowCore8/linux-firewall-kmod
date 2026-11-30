@@ -12,7 +12,8 @@ import (
 
 // MaxCacheEntries 是缓存条目上限，防止恶意/错误配置的源导致内存耗尽。
 // 100 万条约 100-200 MB，覆盖已知大型情报源（如 IPsum 聚合多源）。
-const MaxCacheEntries = 1_000_000
+// 与解析期上限共用同一常量：解析先截断，缓存再做第二道防线，两处不得分叉。
+const MaxCacheEntries = sources.MaxEntriesPerSource
 
 // FeedCache 是情报缓存，支持并发安全的读写。
 //

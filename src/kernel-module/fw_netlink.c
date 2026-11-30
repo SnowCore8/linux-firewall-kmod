@@ -132,6 +132,9 @@ bool fw_nl_sock_available(void) {
 
 /* 上一次 LIST_RATES_RESPONSE 的时刻，用于把累计增量折算成「包/秒」 */
 static unsigned long fw_nl_rates_last_jiffies;
+/* 同一次分页查询首页算出的全局速率；offset>0 的后续页复用，避免把页间隔当查询周期 */
+static u64 fw_nl_rates_last_pps;
+static u64 fw_nl_rates_last_bps;
 
 /* ============================================================================
  * 公共发送原语
@@ -545,11 +548,28 @@ static void fw_nl_send_rates_page(u32 portid, u32 seq, u32 offset, u32 limit, u3
   struct fw_list_rates_response *r;
   struct fw_rate_entry *out;
   struct fw_rate_row *rows;
-  u64 bytes = 0;
-  u64 pkts = fw_stats_take_traffic(&bytes);
-  u32 elapsed = fw_nl_rates_elapsed_secs();
+  u64 pps, bps;
   u32 got, i;
   int ret;
+
+  /*
+   * 全局速率只在首页结算：fw_stats_take_traffic 会清零累计计数，每页都取会把
+   * 「页间隔（毫秒级）」当成查询周期，后续页的 global_pps/bps 掉到接近 0。
+   * 后续页复用首页那一组读数。
+   */
+  if (offset == 0) {
+    u64 bytes = 0;
+    u64 pkts = fw_stats_take_traffic(&bytes);
+    u32 elapsed = fw_nl_rates_elapsed_secs();
+
+    pps = pkts / elapsed;
+    bps = bytes / elapsed;
+    fw_nl_rates_last_pps = pps;
+    fw_nl_rates_last_bps = bps;
+  } else {
+    pps = fw_nl_rates_last_pps;
+    bps = fw_nl_rates_last_bps;
+  }
 
   fw_nl_page(&limit, FW_NL_RATES_PAGE_MAX);
   if (offset >= total)
@@ -574,8 +594,8 @@ static void fw_nl_send_rates_page(u32 portid, u32 seq, u32 offset, u32 limit, u3
   r->count = cpu_to_be32(got);
   r->total = cpu_to_be32(total);
   r->offset = cpu_to_be32(offset);
-  r->global_pps = cpu_to_be64(pkts / elapsed);
-  r->global_bps = cpu_to_be64(bytes / elapsed);
+  r->global_pps = cpu_to_be64(pps);
+  r->global_bps = cpu_to_be64(bps);
 
   out = (struct fw_rate_entry *)(r + 1);
   for (i = 0; i < got; i++) {

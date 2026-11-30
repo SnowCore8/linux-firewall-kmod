@@ -593,3 +593,30 @@ func TestNoteBanAfterEvictionDoesNotDoubleCount(t *testing.T) {
 		})
 	}
 }
+
+// 锁外读库期间条目被逐出后，必须重新挂回索引，而不是把更新写到孤儿上。
+func TestCurrentOrReaddReinsertsEvictedEntry(t *testing.T) {
+	f := NewFacts(nil, FactsOptions{Capacity: 1})
+	ip := "203.0.113.77"
+
+	f.mu.Lock()
+	original, evicted := f.touchLocked(ip)
+	if evicted != nil {
+		t.Fatalf("空缓存首次插入不应逐出条目，得到 %v", evicted.ip)
+	}
+	// 模拟另一条路径在锁外读库期间把条目逐出。
+	f.lru.Remove(f.index[ip])
+	delete(f.index, ip)
+
+	readded, extra := f.currentOrReaddLocked(ip)
+	if readded == original {
+		t.Error("条目已被逐出，仍返回了孤儿指针")
+	}
+	if extra != nil {
+		t.Errorf("腾出过槽位后再挂回不应逐出其他条目，得到 %v", extra.ip)
+	}
+	if cur, ok := f.index[ip]; !ok || cur.Value.(*factsEntry) != readded {
+		t.Error("重新挂回的条目没有进入索引")
+	}
+	f.mu.Unlock()
+}

@@ -210,17 +210,18 @@ export default function ThreatFeeds() {
 
   const notifySyncResult = useCallback(
     (res: ThreatFeedSyncResult) => {
+      // 接口是「触发」语义：RefreshAll 在后台跑，响应里的 new_entries/updated_entries
+      // 结构上恒为 0（还没开始拉取）。这里不能写成「同步完成 · 新增 0 条」——那是在
+      // 同步开始前就报告了结果。
       notification.success({
-        message: '全量同步完成',
+        message: '已触发全量同步',
         description: (
           <Space direction="vertical" size={2}>
             <span>
               情报源：<span className="fw-mono">{res.feed_id}</span>
             </span>
-            <span>
-              新增 {formatNumber(res.new_entries)} 条 · 更新 {formatNumber(res.updated_entries)} 条
-            </span>
-            <span>同步时间：{formatDatetime(res.synced_at)}</span>
+            <span>触发时间：{formatDatetime(res.synced_at)}</span>
+            <span>同步在后台执行，完成后刷新列表查看结果</span>
           </Space>
         ),
       })
@@ -257,7 +258,9 @@ export default function ThreatFeeds() {
       // 主动取消不是失败，不弹错误提示
       if (!(err instanceof ApiError && err.kind === 'aborted')) notifySyncError(err)
     } finally {
-      setSyncing(false)
+      // 旧请求被 abort 后其 finally 仍会执行；只有它仍是当前请求时才关 loading，
+      // 否则会把新请求的「正在同步」状态提前清掉。
+      if (syncAbortRef.current === controller) setSyncing(false)
     }
   }, [notifySyncResult, notifySyncError])
 

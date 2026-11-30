@@ -97,7 +97,11 @@ func (h *APIHandlers) UpdateConfig(w http.ResponseWriter, r *http.Request) {
 
 	// 只判断「有没有字段要落盘」：底值用零值，不读共享的 cfg.Webui——并发的另一个 PUT
 	// 可能正在锁内改写它，锁外读就是数据竞争。
-	if _, fileBacked := applyWebuiUpdate(config.WebuiConfig{}, &req); !fileBacked {
+	//
+	// 功能开关不属于 webui 段，但 patchWebuiYAML 会把它们写进各自的配置段；漏算它们会让
+	// 「只改风险引擎开关」的请求命中下面的空 body 短路：回 200，文件与内存都没变。
+	_, fileBacked := applyWebuiUpdate(config.WebuiConfig{}, &req)
+	if !fileBacked && !hasFeatureToggle(&req) {
 		// 空 body（什么都没提交）既不改文件也不下发，只回当前快照。
 		WriteSuccess(w, h.webuiConfigSnapshot(cfg))
 		return
@@ -392,6 +396,15 @@ func syncFeatureToggles(cfg *config.Config, req *UpdateConfigRequest) {
 			}
 		}
 	}
+}
+
+// hasFeatureToggle 报告请求是否提交了功能开关。
+//
+// 这些字段不走 applyWebuiUpdate（它们有各自的配置段），但同样需要落盘与下发；
+// UpdateConfig 的「空 body 短路」必须把它们算进来。
+func hasFeatureToggle(req *UpdateConfigRequest) bool {
+	return req.RiskEngineEnabled != nil || req.ThreatFeedsEnabled != nil ||
+		req.ClusterEnabled != nil || req.ClusterAuditOnly != nil
 }
 
 // validateWebui 校验合并后的 webui 取值（前端 types.ts 记的那组约束）。

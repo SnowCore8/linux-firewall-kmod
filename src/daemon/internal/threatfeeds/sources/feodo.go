@@ -8,9 +8,12 @@ import (
 // parseCSV 解析 CSV 格式，用于 Feodo Tracker 等。
 // Feodo 格式：First seen,IP address,Port,Domain,Malware,Status
 func parseCSV(data []byte, source, category string, confidence float64, expiresAt time.Time) ([]FeedEntry, error) {
-	var entries []FeedEntry
+	sink := newEntrySink(source)
 	rejected := 0
 	err := forEachLine(data, func(raw string) {
+		if sink.full() {
+			return
+		}
 		line := strings.TrimSpace(raw)
 		if line == "" || strings.HasPrefix(line, "#") {
 			return
@@ -37,14 +40,14 @@ func parseCSV(data []byte, source, category string, confidence float64, expiresA
 			rejected++
 		}
 		if ok {
-			entries = append(entries, entry)
+			sink.add(entry)
 		}
 	})
 	if err != nil {
 		return nil, err
 	}
 	logRejectedPrefixes(source, rejected)
-	return entries, nil
+	return sink.finish(), nil
 }
 
 // FeodoSource 是 Feodo Tracker 情报源适配器。

@@ -13,18 +13,17 @@ type maintenanceHooks struct {
 }
 
 // NewMaintenanceHooks 构造维护钩子集合：定期清理过期封禁、衰减风险向量、刷新情报源。
-func NewMaintenanceHooks(db *persist.DB, logger *slog.Logger) MaintenanceHooks {
+//
+// retentionDays 必须是组合根读到的配置值：清理周期每 5 分钟跑一次，写死 7 天会让
+// history_retention_days 的配置只对另一条小时级清理生效，配置成 90 天仍会被过早删除。
+func NewMaintenanceHooks(db *persist.DB, logger *slog.Logger, retentionDays int) MaintenanceHooks {
 	if db == nil {
 		return nil
 	}
-	return &maintenanceHooks{db: db, logger: logger, retentionDays: 7}
-}
-
-// SetRetentionDays 设置数据保留天数（由组合根在装配时按配置调用）。
-func (h *maintenanceHooks) SetRetentionDays(days int) {
-	if days > 0 {
-		h.retentionDays = days
+	if retentionDays <= 0 {
+		retentionDays = 7
 	}
+	return &maintenanceHooks{db: db, logger: logger, retentionDays: retentionDays}
 }
 
 // RecordHistorySnapshot 将当前封禁统计快照写入 ban_history 表。

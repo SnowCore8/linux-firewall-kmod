@@ -16,7 +16,8 @@ permissions:
 
 concurrency:
   group: "pages"
-  cancel-in-progress: true
+  # 不取消进行中的 Pages 部署：deploy-pages 中途被打断会让 github-pages 环境卡住。
+  cancel-in-progress: false
 
 jobs:
   build:

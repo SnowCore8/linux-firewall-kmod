@@ -118,3 +118,38 @@ func TestTailLogsClosesOutOnExit(t *testing.T) {
 		t.Fatal("取消后发送通道未关闭")
 	}
 }
+
+// 日志流与采集侧同口径：不跟随符号链接，也不接受目录等非普通文件。
+func TestOpenLogFileNoFollowRejectsSymlink(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "secret")
+	if err := os.WriteFile(target, []byte("secret"), 0o600); err != nil {
+		t.Fatalf("write target: %v", err)
+	}
+	link := filepath.Join(dir, "daemon.log")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	if f, err := openLogFileNoFollow(link); err == nil {
+		_ = f.Close()
+		t.Fatal("跟随了符号链接，期望 ELOOP 拒绝")
+	}
+}
+
+func TestOpenLogFileNoFollowRejectsNonRegular(t *testing.T) {
+	dir := t.TempDir()
+	if f, err := openLogFileNoFollow(dir); err == nil {
+		_ = f.Close()
+		t.Fatal("接受了目录，期望拒绝非普通文件")
+	}
+
+	regular := filepath.Join(dir, "daemon.log")
+	if err := os.WriteFile(regular, []byte("x\n"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	f, err := openLogFileNoFollow(regular)
+	if err != nil {
+		t.Fatalf("普通文件被拒绝: %v", err)
+	}
+	_ = f.Close()
+}

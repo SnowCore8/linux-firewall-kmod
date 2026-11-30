@@ -3,6 +3,7 @@ package config
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"net/netip"
 	"net/url"
 	"sort"
@@ -822,8 +823,11 @@ func applyThreatFeeds(yc *yamlConfig, cfg *Config) error {
 		}
 		cfg.ThreatFeeds.FailureThreshold = *tf.FailureThreshold
 	}
-	if tf.CooldownDuration != nil {
-		cfg.ThreatFeeds.CooldownDuration = *tf.CooldownDuration
+	// 上限按「一天」封顶：把毫秒误填成秒（3600000）会让熔断源停摆 41 天，
+	// 面板上只剩一个长期冷却的徽标，没有任何配置错误提示。0 保留既有语义
+	// （manager 按默认 1 小时处理），不在这里判非法。
+	if err := setU32Bounded(&cfg.ThreatFeeds.CooldownDuration, tf.CooldownDuration, 0, 86400, "threat_feeds.cooldown_duration"); err != nil {
+		return err
 	}
 	// 情报源列表：YAML 给出完整列表时替换默认值
 	if len(tf.Sources) > 0 {
@@ -842,6 +846,11 @@ func applyThreatFeeds(yc *yamlConfig, cfg *Config) error {
 				sc.Enabled = *src.Enabled
 			}
 			if src.Confidence != nil {
+				// 置信度是 [0,1] 的比例；>0.8 的源命中即直封，2.0 会让任意源都变成直封。
+				if math.IsNaN(*src.Confidence) || *src.Confidence < 0 || *src.Confidence > 1 {
+					return fmt.Errorf("threat_feeds.sources[%s].confidence 必须在 0.0-1.0 范围内，实际是 %v",
+						src.Name, *src.Confidence)
+				}
 				sc.Confidence = *src.Confidence
 			}
 			cfg.ThreatFeeds.Sources = append(cfg.ThreatFeeds.Sources, sc)

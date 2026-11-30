@@ -5,9 +5,9 @@ on:
     tags:
       - 'v*'
 
+# 默认最小权限；写权限只授予真正创建 Release 的作业。
 permissions:
-  contents: write
-  checks: read
+  contents: read
 
 jobs:
   # 发布前先证明被 tag 的那次提交确实过了必需检查。tag 可以由管理员直接推，
@@ -15,6 +15,10 @@ jobs:
   verify:
     name: 校验必需检查
     runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: read
     steps:
       - name: 必需检查必须全部成功
         env:
@@ -40,6 +44,9 @@ jobs:
     name: 构建并发布
     needs: [verify]
     runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
 
     steps:
       - name: 检出代码
@@ -79,7 +86,9 @@ jobs:
           upload-artifact: false
 
       - name: 创建 GitHub Release
-        uses: softprops/action-gh-release@v3
+        # 固定到 v3 对应的 commit：该 action 持有 contents: write 与发布令牌，
+        # 可移动 tag 被改写等于把发布权交给上游仓库的下一次推送。
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         with:
           files: |
             build/deb/linux-firewall-kmod-*.deb

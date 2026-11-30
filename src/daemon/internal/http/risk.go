@@ -97,8 +97,10 @@ func (h *APIHandlers) ListRiskVectors(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Vectors 必须是非 nil 切片：契约声明的是 Vec，空表应序列化成 [] 而不是 null。
 	response := RiskVectorListResponse{
-		Total: uint32(total),
+		Total:   uint32(total),
+		Vectors: make([]RiskVectorResponse, 0, len(vectors)),
 	}
 
 	for _, vec := range vectors {

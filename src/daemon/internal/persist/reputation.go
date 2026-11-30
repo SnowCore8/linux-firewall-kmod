@@ -138,11 +138,14 @@ func (db *DB) RecoverReputation(recoveryRate int, maxScore int) (int, error) {
 		maxScore = 100
 	}
 	now := time.Now().Unix()
+	// 不更新 last_updated：它是清理调度器判断留存期的活动时间。恢复是每小时一次的
+	// 后台动作，不是「这个 IP 又活动了」；跟着刷新会让保留期从最后一次恢复起算，
+	// 分数回满前（最多约 100 小时）永远删不掉，配置的 history_retention_days 失效。
 	result, err := db.conn.Exec(
 		`UPDATE ip_reputation 
-		 SET score = MIN(?, score + ?), last_updated = ?
+		 SET score = MIN(?, score + ?)
 		 WHERE score < ? AND (last_failure IS NULL OR last_failure < ? - 3600)`,
-		maxScore, recoveryRate, now, maxScore, now,
+		maxScore, recoveryRate, maxScore, now,
 	)
 	if err != nil {
 		return 0, fmt.Errorf("recover reputation: %w", err)

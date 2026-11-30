@@ -39,10 +39,21 @@ def is_module_loaded() -> bool:
     return any(line.startswith("firewall") for line in result.stdout.splitlines())
 
 
+# 测试专用 state 文件：模块默认的 /var/lib/firewall/state 会在卸载时保存本轮封禁，
+# 下次加载又恢复；测试若用默认路径，上一轮（甚至上一次 make test）残留的封禁会被
+# 带进来，表现为 current_bans 与用例预期不一致。每次加载前删掉临时文件，保证从空表起步。
+TEST_STATE_FILE = Path("/tmp/fw_test_kernel_state.tmp")
+
+
 def load_module(params: str = "") -> bool:
     """加载内核模块"""
     unload_module()
     time.sleep(0.3)
+
+    # 显式指定测试专用 state 文件，并先删除残留；调用方自己给了 state_file 时尊重之。
+    if "state_file=" not in params:
+        TEST_STATE_FILE.unlink(missing_ok=True)
+        params = f"state_file={TEST_STATE_FILE} {params}".strip()
 
     cmd = ["insmod", str(KERNEL_MODULE_PATH)]
     if params:

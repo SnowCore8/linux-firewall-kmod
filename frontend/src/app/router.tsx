@@ -3,7 +3,7 @@ import { createHashRouter, Navigate, useLocation } from 'react-router-dom'
 import AppShell from './AppShell.tsx'
 import Login from '../views/Login.tsx'
 import { useAuth } from '../providers/AuthProvider.tsx'
-import { DEFAULT_PATH, NAV_ITEMS } from './nav.ts'
+import { DEFAULT_PATH } from './nav.ts'
 
 /**
  * 路由表 —— hash 路由（守护进程无 catch-all，只能靠 # 承载前端路由，迁移前后不变）。
@@ -44,13 +44,16 @@ function RequireAuth({ children }: { children: ReactElement }): ReactElement {
   return children
 }
 
-/** 未匹配路由：已知路径的深链前缀交给对应页，其余回概览（不做硬 404，控制台里 404 意义不大）。 */
+/**
+ * 未匹配路由：回概览（不做硬 404，控制台里 404 意义不大）。
+ *
+ * 不能把「以已知路径为前缀」的 location.pathname 原样交给 Navigate：目标与当前 URL
+ * 相同，react-router 不会产生新的导航，Navigate 一直渲染 null，页面永久空白。
+ * 合法的深链在路由表里都有显式条目（/bans/:ip、/analysis/ip/:ip），走到 * 的路径
+ * 一定没有对应页面。
+ */
 function NotFound(): ReactElement {
-  const location = useLocation()
-  const known = NAV_ITEMS.some(
-    (item) => location.pathname === item.path || location.pathname.startsWith(`${item.path}/`),
-  )
-  return <Navigate to={known ? location.pathname : DEFAULT_PATH} replace />
+  return <Navigate to={DEFAULT_PATH} replace />
 }
 
 export const router = createHashRouter([

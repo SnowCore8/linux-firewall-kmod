@@ -441,7 +441,7 @@ func (e *InboundExecutor) step(timeout time.Duration, stop, terminate *Shutdown)
 		return err
 	}
 	if r.signals {
-		e.handleSignals(stop, terminate)
+		e.handleSignals(stop)
 	}
 	if r.inotify {
 		e.handleInotify()
@@ -518,7 +518,7 @@ func (e *InboundExecutor) nextPollTimeout(now time.Time) time.Duration {
 }
 
 // handleSignals 取走本轮全部待处理信号并分派。
-func (e *InboundExecutor) handleSignals(stop, terminate *Shutdown) {
+func (e *InboundExecutor) handleSignals(stop *Shutdown) {
 	if e.signals == nil {
 		return
 	}
@@ -533,10 +533,10 @@ func (e *InboundExecutor) handleSignals(stop, terminate *Shutdown) {
 		}
 		switch kind {
 		case SignalTerminate:
+			// 只停自己：全局 terminate 由组合根的信号路径统一置位。这里再置一次会让
+			// 「正常 SIGTERM」与「执行体致命错误」在 terminate 上变成同一件事，组合根
+			// 无法区分该不该按非零码退出。
 			e.info("收到终止信号，停止入站主链路")
-			if terminate != nil {
-				terminate.Request()
-			}
 			stop.Request()
 			return
 		case SignalReload:

@@ -7,9 +7,12 @@ import (
 
 // parseTSV 解析 TSV 格式（Tab 分隔），用于 DShield 等。
 func parseTSV(data []byte, source, category string, confidence float64, expiresAt time.Time) ([]FeedEntry, error) {
-	var entries []FeedEntry
+	sink := newEntrySink(source)
 	rejected := 0
 	err := forEachLine(data, func(raw string) {
+		if sink.full() {
+			return
+		}
 		line := strings.TrimSpace(raw)
 		if line == "" || strings.HasPrefix(line, "#") {
 			return
@@ -30,14 +33,14 @@ func parseTSV(data []byte, source, category string, confidence float64, expiresA
 			rejected++
 		}
 		if ok {
-			entries = append(entries, entry)
+			sink.add(entry)
 		}
 	})
 	if err != nil {
 		return nil, err
 	}
 	logRejectedPrefixes(source, rejected)
-	return entries, nil
+	return sink.finish(), nil
 }
 
 // DShieldSource 是 DShield 情报源适配器。

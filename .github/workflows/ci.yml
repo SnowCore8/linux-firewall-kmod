@@ -6,11 +6,17 @@ on:
   pull_request:
     branches: [master, main]
 
+# 同一 PR/分支连续推送只保留最新一轮，避免旧运行继续占用 runner 与内核构建缓存。
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   # 代码质量任务：最先执行，仅包含静态检查（代码风格 + YAML 配置）
   lint:
     name: 代码质量检查
     runs-on: ubuntu-26.04
+    timeout-minutes: 15
 
     steps:
       - name: 检出代码
@@ -109,6 +115,7 @@ jobs:
   frontend:
     name: 前端构建
     runs-on: ubuntu-26.04
+    timeout-minutes: 20
 
     steps:
       - name: 检出代码
@@ -172,6 +179,7 @@ jobs:
   build:
     name: 编译
     runs-on: ubuntu-26.04
+    timeout-minutes: 60
 
     steps:
       - name: 检出代码
@@ -189,9 +197,11 @@ jobs:
           sudo apt-get update
           # 优先尝试安装当前运行内核的头文件（Azure VM 可能不匹配），
           # 失败时回退到 linux-headers-generic（保证始终有可用头文件）
+          # apt 按调用原子失败：第一条因头文件版本不可用而整体失败时，回退分支必须把
+          # build-essential/ccache 一起补装，否则 make 的 CC="ccache gcc" 直接不可用。
           sudo apt-get install -y build-essential ccache \
             linux-headers-"$(uname -r)" 2>/dev/null || \
-          sudo apt-get install -y linux-headers-generic
+          sudo apt-get install -y build-essential ccache linux-headers-generic
           # 守护进程为纯 Go 构建（modernc.org/sqlite 等均为纯 Go，无 cgo），
           # 不需要 libyaml / libsqlite3 / libmicrohttpd / libpcre2 等系统库。
           # ccache 加速内核模块重复编译（CI 缓存命中时跳过预处理+编译阶段）
@@ -257,11 +267,16 @@ jobs:
       - name: 编译守护进程
         run: |
           set -e
-          echo "=== 编译守护进程（含前端构建与格式检查）==="
+          echo "=== 编译守护进程（含前端构建）==="
           make clean || true
-          # make daemon：先 npm ci + vite build 产出到 build/obj/frontend，再临时拷入
+          # 只跑 make daemon：先 npm ci + vite build 产出到 build/obj/frontend，再临时拷入
           # src/daemon/web_ui/static 供 //go:embed * 携带进二进制，构建后清掉。
-          make all -j$(nproc)
+          #
+          # 不能用 make all：它先跑 format-check（本作业没装 clang-format）再走 build →
+          # kernel-module，而 kernel-module 用的是默认 KDIR。Azure runner 的运行内核头文件
+          # 经常缺失，这一步会在下面「检测可用内核构建目录」的回退逻辑生效之前就硬失败。
+          # 内核模块统一留给下一步按检测到的 KDIR 编译。
+          make daemon -j$(nproc)
           echo "✓ 守护进程编译完成"
 
           echo "--- 编译产物检查 ---"
@@ -376,9 +391,11 @@ jobs:
           # 但 e2e 要真正 insmod 内核模块：下载来的 firewall.ko 是 build 作业那台 VM 对着它
           # 自己的内核编的，vermagic 锁死；e2e 是另一台 VM，内核小版本可能不同，直接 insmod
           # 会「Invalid module format」。故装齐工具链 + 本机内核头文件，稍后对着本机内核重编。
+          # apt 按调用原子失败：第一条因头文件版本不可用而整体失败时，回退分支必须把
+          # build-essential/ccache 一起补装，否则 make 的 CC="ccache gcc" 直接不可用。
           sudo apt-get install -y build-essential ccache \
             linux-headers-"$(uname -r)" 2>/dev/null || \
-          sudo apt-get install -y linux-headers-generic
+          sudo apt-get install -y build-essential ccache linux-headers-generic
 
       - name: 安装 Node.js
         uses: actions/setup-node@v7.1.0
@@ -469,9 +486,6 @@ jobs:
     needs: [build]
     runs-on: ubuntu-26.04
     timeout-minutes: 30
-    env:
-      # 跳过测试脚本内部的重新编译步骤，使用 build 任务的产物
-      SKIP_COMPILE: "1"
 
     steps:
       - name: 检出代码
@@ -493,9 +507,11 @@ jobs:
           # 内核测试要真正 insmod：下载来的 firewall.ko 由 build 作业那台 VM 对着它的内核编，
           # vermagic 锁死；test 是另一台 VM，内核小版本可能不同，直接 insmod 会「Invalid module
           # format」。故装齐工具链 + 本机内核头文件，稍后对着本机 uname -r 重编。
+          # apt 按调用原子失败：第一条因头文件版本不可用而整体失败时，回退分支必须把
+          # build-essential/ccache 一起补装，否则 make 的 CC="ccache gcc" 直接不可用。
           sudo apt-get install -y build-essential ccache \
             linux-headers-"$(uname -r)" 2>/dev/null || \
-          sudo apt-get install -y linux-headers-generic
+          sudo apt-get install -y build-essential ccache linux-headers-generic
           # 测试套件强制要求 sqlite3 CLI（禁止跳过）
           sudo apt-get install -y sqlite3
           sqlite3 --version

@@ -395,11 +395,34 @@ func streamSSE(
 	defer release()
 
 	// Server 的 WriteTimeout 是「请求头读完 + N 秒」的绝对截止，不会因为心跳持续
-	// 写出而顺延。SSE 的存活期应由连接本身决定，这里必须清掉写截止，否则每条流都会
-	// 在 WriteTimeout 到点时写心跳失败、被 handler 主动返回，前端表现为周期性断连。
-	if err := http.NewResponseController(w).SetWriteDeadline(time.Time{}); err != nil {
+	// 写出而顺延。SSE 的存活期应由连接本身决定，这里先清掉写截止，再在每次写之前
+	// 重新设一个滚动截止：只清不设时，客户端停止读取会让 w.Write 永久阻塞在已满的
+	// TCP 发送缓冲上，心跳与 stopCh 都轮询不到，名额一直被这条死连接占着。
+	rc := http.NewResponseController(w)
+	writeDeadlineOK := true
+	if err := rc.SetWriteDeadline(time.Time{}); err != nil {
+		writeDeadlineOK = false
 		stream.logger.Warn("SSE 清除写截止失败，连接仍受 WriteTimeout 限制",
 			"stream", stream.name, "error", err)
+	}
+	// 给慢客户端留足排空时间：两次心跳间隔的余量，且不小于 30 秒。
+	writeTimeout := 2 * stream.heartbeat
+	if writeTimeout < 30*time.Second {
+		writeTimeout = 30 * time.Second
+	}
+	deadlineWarned := false
+	armWriteDeadline := func() {
+		if !writeDeadlineOK {
+			return
+		}
+		if err := rc.SetWriteDeadline(time.Now().Add(writeTimeout)); err != nil {
+			writeDeadlineOK = false
+			if !deadlineWarned {
+				deadlineWarned = true
+				stream.logger.Warn("SSE 设置写截止失败，连接可能被慢客户端占住",
+					"stream", stream.name, "error", err)
+			}
+		}
 	}
 
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -437,6 +460,7 @@ func streamSSE(
 			if !ok {
 				return
 			}
+			armWriteDeadline()
 			if _, err := w.Write(frame); err != nil {
 				return
 			}
@@ -444,6 +468,7 @@ func streamSSE(
 		case <-keepalive.C:
 			// 心跳写成注释行：它不是事件，放进事件集会让前端多订阅一个契约未声明的
 			// 名字。契约那句「keep-alive 事件文本为 "keep-alive"」在这里落成注释文本。
+			armWriteDeadline()
 			if _, err := fmt.Fprint(w, ": keep-alive\n\n"); err != nil {
 				return
 			}
