@@ -409,11 +409,17 @@ struct fw_icmp_cpu_slot {
  * 每包只触碰本 CPU 内存，因此每包共享 cache line 写为 0。
  */
 struct fw_stats_pcpu {
-  u64 packets_accepted;
-  u64 packets_dropped;
-  u64 tcp_anomaly_dropped;
-  u64 global_packets; /* 全局流量计数（供 daemon 计算 PPS 基线） */
-  u64 global_bytes;
+  /*
+   * 前五项由 flush 在 IPI 里「并入全局并清零」。热路径（软中断）与 flush（硬中断）
+   * 会在同一 CPU 上交错：普通 ++ 的读-加-写被中断打断时，中断里并走旧值并清零，
+   * 被打断的写又把旧值+1 落回，下一次 flush 再并一次——计数器随之持续膨胀。
+   * 因此这几项必须是 atomic64_t，热路径 atomic64_inc，flush 用 atomic64_xchg。
+   */
+  atomic64_t packets_accepted;
+  atomic64_t packets_dropped;
+  atomic64_t tcp_anomaly_dropped;
+  atomic64_t global_packets; /* 全局流量计数（供 daemon 计算 PPS 基线） */
+  atomic64_t global_bytes;
   u64 pkt_sizes[FW_PKT_SIZE_BUCKETS];
   u64 ttl_dist[FW_TTL_BUCKETS];
   u64 ip_frag_total;
@@ -518,6 +524,9 @@ struct fw_analysis_snapshot {
   struct fw_icmp_type_row icmp[FW_ANALYSIS_ICMP_PACK_MAX];
 
   u32 port_scan_count;
+  /* 本次快照实际填充的扫描者行数：port_scan_count 是累计检出事件数，
+     不能拿来当数组行数遍历（未填充槽位是零地址）。 */
+  u32 port_scan_rows;
   u32 port_scan_threshold;
   struct fw_scanner_row port_scanners[PORT_SCAN_MAX_RESULTS];
 
@@ -717,6 +726,7 @@ extern struct nf_hook_ops nf_ops_ipv6;
 /* 模块参数（fw_main.c 定义） */
 extern unsigned int fw_ban_time;
 extern char *fw_state_file;
+extern unsigned int fw_state_save_interval;
 extern unsigned int fw_max_bans_per_second;
 extern unsigned int fw_max_rate_entries;
 extern unsigned int fw_max_ban_entries;

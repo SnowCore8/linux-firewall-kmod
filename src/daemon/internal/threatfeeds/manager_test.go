@@ -91,7 +91,7 @@ func TestFeedManager_Lookup(t *testing.T) {
 	// 手动添加测试数据
 	entries := []FeedEntry{
 		{
-			IP:         netip.MustParsePrefix("192.168.1.1/32"),
+			IP:         netip.MustParsePrefix("198.51.100.1/32"),
 			Source:     "test",
 			Category:   "abuse",
 			Confidence: 0.8,
@@ -101,7 +101,7 @@ func TestFeedManager_Lookup(t *testing.T) {
 	mgr.cache.Merge(entries)
 
 	// 查询存在的 IP
-	ip := netip.MustParseAddr("192.168.1.1")
+	ip := netip.MustParseAddr("198.51.100.1")
 	entry, ok := mgr.Lookup(ip)
 	if !ok {
 		t.Error("Lookup() 未命中")
@@ -111,7 +111,7 @@ func TestFeedManager_Lookup(t *testing.T) {
 	}
 
 	// 查询不存在的 IP
-	ip2 := netip.MustParseAddr("10.0.0.1")
+	ip2 := netip.MustParseAddr("11.0.0.1")
 	_, ok = mgr.Lookup(ip2)
 	if ok {
 		t.Error("Lookup() 不应命中")
@@ -188,7 +188,7 @@ func TestFeedManager_CacheStats(t *testing.T) {
 	// 添加测试数据
 	entries := []FeedEntry{
 		{
-			IP:         netip.MustParsePrefix("192.168.1.1/32"),
+			IP:         netip.MustParsePrefix("198.51.100.1/32"),
 			Source:     "test",
 			Category:   "abuse",
 			Confidence: 0.8,
@@ -325,5 +325,45 @@ func TestRefreshAll_EmptyParseCountsAsFailure(t *testing.T) {
 	mgr.mu.RUnlock()
 	if !broken {
 		t.Error("连续 3 轮 0 条目后应触发熔断")
+	}
+}
+
+// 运行期关闭后不再命中缓存：PUT /config 的语义是「不查询」，而不是继续拿旧情报直封。
+// 缓存本身保留，重新打开后无需重新拉取即可恢复。
+func TestFeedManager_LiveEnabledGatesLookup(t *testing.T) {
+	enabled := true
+	cfg := Config{
+		Enabled:         true,
+		RefreshInterval: 24 * time.Hour,
+		HTTPTimeout:     30 * time.Second,
+		MaxRetries:      0,
+		Sources:         []SourceConfig{},
+		LiveEnabled:     func() bool { return enabled },
+	}
+	mgr, err := NewFeedManager(cfg)
+	if err != nil {
+		t.Fatalf("NewFeedManager() 错误 = %v", err)
+	}
+	defer mgr.Stop()
+
+	prefix := netip.MustParsePrefix("198.51.100.1/32")
+	mgr.cache.Merge([]FeedEntry{{
+		IP:         prefix,
+		Source:     "test",
+		Category:   "abuse",
+		Confidence: 0.9,
+		ExpiresAt:  time.Now().Add(time.Hour),
+	}})
+
+	if _, ok := mgr.Lookup(prefix.Addr()); !ok {
+		t.Fatal("开关打开时应命中")
+	}
+	enabled = false
+	if _, ok := mgr.Lookup(prefix.Addr()); ok {
+		t.Fatal("开关关闭后不应命中（旧情报仍在缓存里，但读路径必须拒绝）")
+	}
+	enabled = true
+	if _, ok := mgr.Lookup(prefix.Addr()); !ok {
+		t.Fatal("重新打开后应恢复命中")
 	}
 }

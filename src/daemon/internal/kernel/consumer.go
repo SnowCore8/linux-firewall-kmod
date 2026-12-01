@@ -157,9 +157,13 @@ type PumpDeps struct {
 	// 组合根用它把 trusted_ips 放到注册之后下发：注册前内核会丢弃一切指令。
 	OnLeaseClaimed func()
 
-	// OnBanConfirmed 在一条封禁被内核 BanStateChange 确认后调用（ip 已归一）。
-	// 组合根据此把底账从「下发前写入」改成「确认后写入」，避免内核拒绝时留下幽灵封禁。
-	OnBanConfirmed func(ip string)
+	// OnBanConfirmed 在一条封禁被内核 BanStateChange 确认后调用。
+	//
+	// info 是事件回显（jail/reason/时长）；isNew 表示镜像里此前没有这条活跃封禁。
+	// 实现方据此区分三种来源：daemon 自己下发（pending 命中，按计划时长记账）、
+	// 内核自决/procfs 新增（pending 未命中且 isNew，按事件回显记账）、续期或重复
+	// 回显（isNew=false，不重复记账）。
+	OnBanConfirmed func(info bans.BanInfo, isNew bool)
 	// OnBanRejected 在内核 CmdResult 明确拒绝一条封禁后调用。
 	OnBanRejected func(ip string)
 
@@ -200,7 +204,7 @@ type EventPump struct {
 	logger         *slog.Logger
 	directives     chan<- runtime.Directive
 	onLeaseClaimed func()
-	onBanConfirmed func(string)
+	onBanConfirmed func(bans.BanInfo, bool)
 	onBanRejected  func(string)
 	leaseOnce      sync.Once
 
@@ -293,6 +297,9 @@ func (p *EventPump) Run(stop *runtime.Shutdown) {
 	if !p.leaseClaimed.Load() {
 		p.register("启动")
 	}
+	// 启动即对账一次：镜像起步为空，等第一个周期会让面板短时间显示空表；
+	// 白名单的历史条目也只有这一步能补进来。
+	p.reconcile()
 
 	sample := time.NewTicker(p.sampleEvery)
 	defer sample.Stop()
@@ -426,10 +433,12 @@ func (p *EventPump) handleBan(ev *contract.BanStateChange) {
 	case contract.BanActionBan:
 		// 内核的确认到达：镜像按事件内容重建，待确认标记由 Upsert 一并撤销。
 		info := p.banInfoFromChange(ev, addr, now)
+		_, existed := p.cache.Get(ip)
 		changed := p.cache.Upsert(info)
-		// 内核确认之后才把这笔封禁记进底账；拒绝路径（CmdResult）直接丢弃。
+		// 内核确认之后才记账；isNew 区分「新增封禁」与「续期/重复回显」：前者
+		// （含内核自决与 procfs 手工封禁）都该进底账，后者重复记账会把复发统计放大。
 		if p.onBanConfirmed != nil {
-			p.onBanConfirmed(ip)
+			p.onBanConfirmed(info, !existed)
 		}
 		p.ring.Push(telemetry.Event{
 			Kind:      telemetry.EventBan,
@@ -645,15 +654,23 @@ func Rates(s RateSnapshot) telemetry.Rates {
 	return telemetry.Rates{GlobalPPS: s.GlobalPPS, GlobalBPS: s.GlobalBPS, Entries: s.Entries}
 }
 
-// reconcile 以内核封禁表为准纠正本地镜像。
+// whitelistLister 是 Sampler 的可选能力：能列内核白名单表的实现才参与对账。
+//
+// 用可选接口而不是把它并进 Sampler：单测里的采样替身只需要它实际用到的几个方法，
+// 强行扩接口会让每个替身都被迫实现一条不会走到的路径。
+type whitelistLister interface {
+	ListWhitelistAll(timeout time.Duration) ([]contract.WhitelistEntry, error)
+}
+
+// reconcile 以内核表为准纠正本地镜像（封禁表 + 白名单表）。
 //
 // 双向都必做：只补不删会让镜像里残留「内核已解封但事件丢了」的条目，只删不补则看不到
 // procfs 手工封禁与内核自动封禁。刚下发还没确认的条目由 pending 保护，避免对账把用户
 // 几十秒前点下的封禁抹掉。
 //
-// 白名单不在对账范围内，只由事件驱动：API 侧的白名单写入目前还没有下发内核（那是 P6
-// 的内容），按内核真相反建会把「镜像里有、内核没有」的条目抹掉，那是在掩盖缺口而不是
-// 修它。等下发路径接好，对账自然可以两张表一起做。
+// 白名单同样是内核真相：启动时镜像为空，事件只覆盖「变化」，不做一次全量同步就只能
+// 显示本进程启动后发生过的变更。API 的白名单写入已经下发内核，按内核反建镜像不再会
+// 掩盖缺口。
 func (p *EventPump) reconcile() {
 	now := time.Now()
 	entries, err := p.sampler.ListBansAll(p.timeout)
@@ -678,10 +695,11 @@ func (p *EventPump) reconcile() {
 			continue
 		}
 		seen[info.IP] = struct{}{}
-		// 对账以内核表为准，也能补上 BanStateChange 丢失的确认：底账登记表对
-		// procfs/内核自发封禁是空操作，对 daemon 下发未确认的条目才是补写。
+		// 对账以内核表为准，也能补上 BanStateChange 丢失的确认：pending 命中的是
+		// daemon 自己下发、事件丢失的条目；isNew 传 false，避免把重启前就存在的
+		// 内核封禁当成新封禁重复记账。
 		if p.onBanConfirmed != nil {
-			p.onBanConfirmed(info.IP)
+			p.onBanConfirmed(info, false)
 		}
 		if p.cache.Upsert(info) {
 			changed = true
@@ -709,6 +727,17 @@ func (p *EventPump) reconcile() {
 		changed = true
 	}
 
+	// 白名单对账：与封禁表同一轮、同一链路故障语义。失败只告警，不拖垮封禁对账。
+	if lister, ok := p.sampler.(whitelistLister); ok {
+		if wlChanged, err := p.reconcileWhitelist(lister); err != nil {
+			p.store.BumpReconcileFailure()
+			p.store.SetLinkError(fmt.Sprintf("白名单对账失败：%v", err), now)
+			p.logger.Warn("白名单对账失败", "error", err)
+		} else if wlChanged {
+			p.publishDomain(DomainWhitelist, "白名单对账")
+		}
+	}
+
 	if pending := p.cache.PendingCount(secs); pending > 0 {
 		p.logger.Debug("对账保留了等待确认的封禁", "count", pending)
 	}
@@ -717,6 +746,63 @@ func (p *EventPump) reconcile() {
 	}
 	p.store.SetLinkReconciled(now)
 	p.syncRouterCounters()
+}
+
+// reconcileWhitelist 用内核白名单表整体替换镜像。
+//
+// 条目地址与封禁表共用 addrFromWire/prefixFromAddr，保证与事件路径产出同一形状的键
+// （4-in-6 归一、前缀长度越界回退到全长度）。无法解析的地址跳过而不是让整轮失败。
+func (p *EventPump) reconcileWhitelist(l whitelistLister) (bool, error) {
+	entries, err := l.ListWhitelistAll(p.timeout)
+	if err != nil {
+		return false, err
+	}
+	prefixes := make([]netip.Prefix, 0, len(entries))
+	for i := range entries {
+		addr, err := addrFromWire(entries[i].AF, entries[i].Addr)
+		if err != nil {
+			p.logger.Debug("白名单对账跳过无法解析的地址",
+				"af", uint8(entries[i].AF), "error", err)
+			continue
+		}
+		prefixes = append(prefixes, prefixFromAddr(addr, entries[i].PrefixLen))
+	}
+	return p.whitelist.Replace(prefixes), nil
+}
+
+// SnapshotFrames 返回四个域的当前载荷，供 SSE 新连接的首帧同步。
+//
+// 与 publishDomain 同源：bans/whitelist 读本泵的镜像，stats/rates 由镜像方从同一份
+// telemetry 快照装配。没有镜像（未配 HTTP）时返回 nil，调用方跳过首帧。
+func (p *EventPump) SnapshotFrames() map[string]any {
+	if p.mirror == nil {
+		return nil
+	}
+	return map[string]any{
+		"bans":      p.mirror.Bans(p.cache.All()),
+		"whitelist": p.mirror.Whitelist(p.whitelist.List()),
+		"stats":     p.mirror.Stats(),
+		"rates":     p.mirror.Rates(),
+	}
+}
+
+// PublishSnapshot 把四个域的当前载荷各推送一帧。
+//
+// 事件路径只在「有变化」时推送，长期没有变更的域永远收不到帧，面板也就无法用它校
+// 正本地读数。周期节拍由组合根调用本方法实现，间隔取自 webui.sse_push_interval
+// （1-60 秒），所以这里只做一次全量推送，不持有任何定时器。
+func (p *EventPump) PublishSnapshot(why string) {
+	if p.publish == nil || p.mirror == nil {
+		return
+	}
+	// 没有订阅者时不构造载荷：四域整表序列化不值得为一扇关着的门做。
+	// 发布者没提供订阅者计数时按「有人听」处理，宁可多做也不漏发。
+	if c, ok := p.publish.(interface{ Active() int }); ok && c.Active() == 0 {
+		return
+	}
+	for _, domain := range []string{DomainBans, DomainWhitelist, DomainStats, DomainRates} {
+		p.publishDomain(domain, why)
+	}
 }
 
 // publishDomain 推送一条域通知。
@@ -786,14 +872,12 @@ func (p *EventPump) syncRouterCounters() {
 func (p *EventPump) banInfoFromChange(ev *contract.BanStateChange, addr netip.Addr, at time.Time) bans.BanInfo {
 	info := bans.BanInfo{
 		IP:          addr.String(),
+		Num:         bans.NumForAddr(addr),
 		PrefixLen:   ev.PrefixLen,
 		JailName:    ev.JailName,
 		Reason:      ev.Reason,
 		BannedAt:    at.Unix(),
 		IsPermanent: ev.IsPermanent(),
-	}
-	if validated, err := bans.ValidateIP(info.IP); err == nil {
-		info.Num = validated.Num
 	}
 	if info.JailName == "" {
 		if prev, ok := p.cache.Get(info.IP); ok {
@@ -808,8 +892,12 @@ func (p *EventPump) banInfoFromChange(ev *contract.BanStateChange, addr netip.Ad
 
 // banInfoFromEntry 由内核封禁表条目构造镜像条目。
 //
-// 条目的 banned_at/duration_secs 都来自内核，因此镜像里的过期时刻与内核一致；地址无法
-// 通过守护进程侧校验的条目被跳过（返回 false），这类条目只可能来自 procfs 的手工写入。
+// 条目的 banned_at/duration_secs 都来自内核，因此镜像里的过期时刻与内核一致。
+//
+// 地址不做下发层校验：内核表是执行面的真相，procfs 手工写入的链路本地或其它保留地址
+// 同样必须进入镜像。事件路径（banInfoFromChange）从不校验，若这里把地址判为不可用并
+// 跳过，对账会把它当成幽灵从镜像里摘掉——内核仍在丢包，面板消失，解封接口也拒绝
+// 不存在的条目。两条路径共用 bans.NumForAddr 生成同一个比较键。
 //
 // 与 banInfoFromChange 同一口径：内核条目的 jail_name 可能为空，此时保留镜像里已有的
 // 归属，避免每次对账都把 daemon 推断出的 jail 抹掉。
@@ -818,17 +906,13 @@ func (p *EventPump) banInfoFromEntry(e *contract.BanEntry, now int64) (bans.BanI
 	if err != nil {
 		return bans.BanInfo{}, false
 	}
-	validated, err := bans.ValidateIP(addr.String())
-	if err != nil {
-		return bans.BanInfo{}, false
-	}
 	bannedAt := int64(e.BannedAt)
 	if bannedAt == 0 {
 		bannedAt = now
 	}
 	info := bans.BanInfo{
-		IP:          validated.Addr.String(),
-		Num:         validated.Num,
+		IP:          addr.String(),
+		Num:         bans.NumForAddr(addr),
 		PrefixLen:   e.PrefixLen,
 		JailName:    e.JailName,
 		Reason:      e.Reason,

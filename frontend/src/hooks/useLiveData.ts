@@ -46,23 +46,6 @@ export interface LiveDataResult<T> {
   refetch: () => void
 }
 
-/** 浅比较：逐 key 用 Object.is，避免 JSON.stringify 的性能开销与 0/-0、key 顺序误判。 */
-function shallowEqual(a: any, b: any): boolean {
-  if (Object.is(a, b)) return true
-  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false
-
-  const keysA = Object.keys(a)
-  const keysB = Object.keys(b)
-  if (keysA.length !== keysB.length) return false
-
-  for (const key of keysA) {
-    if (!Object.prototype.hasOwnProperty.call(b, key) || !Object.is(a[key], b[key])) {
-      return false
-    }
-  }
-  return true
-}
-
 export function useLiveData<T>(options: LiveDataOptions<T>): LiveDataResult<T> {
   const { sseValue, sseSeq, rest, refreshInterval = 0, enabled = true } = options
 
@@ -77,21 +60,15 @@ export function useLiveData<T>(options: LiveDataOptions<T>): LiveDataResult<T> {
 
   const query = useAsync<StampedRest<T>>(fetchStamped, { refreshInterval, enabled })
 
-  // 只在数据真正变化时推进 REST 的展示戳（避免 REST 轮询淹没 SSE），序号沿用发起时
-  // 预分配的那个，保证「发起早于 SSE 帧」的响应不会在落地后反超该帧。
+  // 每次成功的 REST 落地都要推进展示戳：只在「数据变了」时更新会让两类错误发生——
+  // ① REST 采样回到旧值 A 时，restStamped 仍停在更早的 A（旧 seq），SSE 的中间帧
+  //    B 继续胜出，界面永远回不到 A；② 新一轮请求的 seq 明明更新，却被旧戳压住。
+  // seq 在发起时预分配，晚到的响应本来就带着较小的 seq，不会反超期间的 SSE 帧。
   const [restStamped, setRestStamped] = useState<StampedRest<T> | null>(null)
-  const prevDataRef = useRef<T | null>(null)
   useEffect(() => {
     const stamped = query.data
-    if (stamped != null) {
-      // 浅比较：避免 JSON.stringify 的性能开销与 0/-0、key 顺序误判
-      const changed =
-        prevDataRef.current === null || !shallowEqual(prevDataRef.current, stamped.data)
-      if (changed) {
-        prevDataRef.current = stamped.data
-        setRestStamped(stamped)
-      }
-    }
+    if (stamped == null) return
+    setRestStamped((prev) => (prev != null && stamped.seq <= prev.seq ? prev : stamped))
   }, [query.data])
 
   const sseStamped = useMemo(

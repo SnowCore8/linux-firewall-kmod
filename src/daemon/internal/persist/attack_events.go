@@ -39,7 +39,7 @@ func (db *DB) InsertEvent(ip string, eventType risk.EventType, increment float64
 //
 // 用于向量重算：从事件列表重新累加增量并施加衰减。
 func (db *DB) GetEventsSince(ip string, since int64) ([]AttackEvent, error) {
-	rows, err := db.conn.Query(
+	rows, err := db.reader().Query(
 		`SELECT id, ip, event_type, increment, occurred_at
 		 FROM attack_events
 		 WHERE ip = ? AND occurred_at >= ?
@@ -83,7 +83,7 @@ func (db *DB) ListEventsByIP(ip string, limit, offset int) ([]AttackEvent, error
 	if offset < 0 {
 		offset = 0
 	}
-	rows, err := db.conn.Query(
+	rows, err := db.reader().Query(
 		`SELECT id, ip, event_type, increment, occurred_at
 		 FROM attack_events
 		 WHERE ip = ?
@@ -119,7 +119,7 @@ func (db *DB) GetEventsByType(eventType risk.EventType, limit int) ([]AttackEven
 	if limit <= 0 {
 		limit = 100
 	}
-	rows, err := db.conn.Query(
+	rows, err := db.reader().Query(
 		`SELECT id, ip, event_type, increment, occurred_at
 		 FROM attack_events
 		 WHERE event_type = ?
@@ -153,7 +153,7 @@ func (db *DB) GetEventsByType(eventType risk.EventType, limit int) ([]AttackEven
 // CountEventsByIP 统计指定 IP 的事件总数（用于风控阈值判定）。
 func (db *DB) CountEventsByIP(ip string) (int, error) {
 	var count int
-	err := db.conn.QueryRow(
+	err := db.reader().QueryRow(
 		"SELECT COUNT(*) FROM attack_events WHERE ip = ?",
 		ip,
 	).Scan(&count)

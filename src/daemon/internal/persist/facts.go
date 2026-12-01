@@ -63,9 +63,13 @@ type FactsOptions struct {
 	ScoreReloadEvery time.Duration
 	// Logger 为 nil 时用 slog.Default()。
 	Logger *slog.Logger
-	// RiskEngineEnabled 启用多维风险向量记录（feature flag）。
+	// RiskEngineEnabled 构建多维风险向量引擎（构造开关）。
 	// 为 false 时不构建风险引擎，阈值计算不受影响。
 	RiskEngineEnabled bool
+	// RiskEnabled 是运行期记录开关的活取值（每行判定调用）。非 nil 时优先于
+	// RiskEngineEnabled 的构造含义：引擎可以常驻，但开关关闭期间不记录事件、
+	// 不查询缓存；PUT /config 重新打开后无需重启即可恢复记录。
+	RiskEnabled func() bool
 	// RiskWeights 覆盖各维度默认权重；零值或未给出的维度保持 1.0。
 	RiskWeights map[string]float64
 	// RiskHalfLifeDays 是向量衰减半衰期（天），<=0 用默认 7 天。
@@ -93,6 +97,8 @@ type factsEntry struct {
 
 	bans       uint32
 	bansLoaded bool
+	// bansLoadedAt 是上次从库对齐封禁次数的时间；reloadBans 按 reloadEvery 判断是否过期。
+	bansLoadedAt time.Time
 	// dbBansLoaded 标记是否已从 DB 读取过封禁次数。
 	dbBansLoaded bool
 }
@@ -122,6 +128,8 @@ type Facts struct {
 	// riskEngine 是多维风险向量引擎（Phase 4 新增）。
 	// 为 nil 时退化为旧单维度模型（向后兼容）。
 	riskEngine *risk.Engine
+	// riskEnabled 是运行期记录开关；nil 表示只看 riskEngine 是否存在。
+	riskEnabled func() bool
 
 	// eventCh 是风险事件异步持久化的有界工作队列。
 	// 容量 1024 是「高流量攻击下几秒内可能堆积的事件数」的宽裕上界；
@@ -209,6 +217,7 @@ func NewFacts(db *DB, opts FactsOptions) *Facts {
 		flushGap:     gap,
 		reloadEvery:  reloadGap,
 		riskEngine:   riskEngine,
+		riskEnabled:  opts.RiskEnabled,
 		eventCh:      make(chan riskEvent, 1024),
 		eventWorkers: 1, // SQLite 单写连接，多 worker 无益
 	}
@@ -371,9 +380,14 @@ func (f *Facts) loadScoreFromDB(e *factsEntry) {
 }
 
 // loadBansLocked 标记条目已加载封禁次数（仅设置标志，不做 I/O）。
+// 幂等：已加载则不重复刷新 bansLoadedAt，否则 reloadBans 永远看不到过期条目。
 // 数据库读取在锁外由 loadBansFromDB 完成，避免持 f.mu 期间做 I/O。
 func (f *Facts) loadBansLocked(e *factsEntry) {
+	if e.bansLoaded {
+		return
+	}
 	e.bansLoaded = true
+	e.bansLoadedAt = time.Now()
 }
 
 // loadBansFromDB 在锁外读取封禁次数并应用到条目。
@@ -410,6 +424,57 @@ func (f *Facts) loadBansFromDB(e *factsEntry) {
 		}
 	}
 	f.mu.Unlock()
+}
+
+// reloadBans 把长期未对齐的封禁次数重新对齐到 ban_history 的当前值。
+//
+// 为什么必须有：CleanupExpired 会按保留期删除 ban_history 行，而内存缓存原本只加载
+// 一次（dbBansLoaded 永不复位）。进程长时间运行时，已经「被遗忘」的历史仍会参与渐进式
+// 时长升级——库里没有的封禁次数，在内存里继续累加。重载后按库为准：行被清掉即归零。
+//
+// 与 reloadScores 同一节拍、同一组参数；读库在锁外，写回时校验条目未被逐出重建。
+// 已知边界同 reloadScores：重载与 NoteBan 的同步增量之间存在一个瞬时窗口，下一拍自正。
+func (f *Facts) reloadBans() {
+	if f.db == nil {
+		return
+	}
+	now := time.Now()
+	type staleEntry struct {
+		ip string
+		e  *factsEntry
+	}
+	f.mu.Lock()
+	var stale []staleEntry
+	for el := f.lru.Front(); el != nil; el = el.Next() {
+		e := el.Value.(*factsEntry)
+		if e.bansLoaded && now.Sub(e.bansLoadedAt) >= f.reloadEvery {
+			stale = append(stale, staleEntry{ip: e.ip, e: e})
+		}
+	}
+	f.mu.Unlock()
+	if len(stale) == 0 {
+		return
+	}
+
+	f.dbMu.Lock()
+	defer f.dbMu.Unlock()
+	for _, s := range stale {
+		h, err := f.db.GetBanHistory(s.ip)
+		if err != nil {
+			f.logger.Warn("重载封禁次数失败，保留内存值", "ip", s.ip, "error", err)
+			continue
+		}
+		var bans uint32
+		if h != nil && h.BanCount > 0 {
+			bans = uint32(h.BanCount)
+		}
+		f.mu.Lock()
+		if cur, ok := f.index[s.ip]; ok && cur.Value.(*factsEntry) == s.e {
+			s.e.bans = bans
+			s.e.bansLoadedAt = now
+		}
+		f.mu.Unlock()
+	}
 }
 
 // reloadScores 把超过 reloadEvery 未对齐的条目重新对齐到库里的分数。
@@ -477,11 +542,57 @@ func (f *Facts) reloadScores() {
 	}
 }
 
+// riskActive 报告风险引擎此刻是否应记录/查询。
+//
+// 引擎存在只是「构造过」；LiveEnabled 关闭时 PUT /config 的语义是不再记录、不再
+// 命中，但保留已学到的向量，重新打开后继续累积。
+func (f *Facts) riskActive() bool {
+	if f.riskEngine == nil {
+		return false
+	}
+	if f.riskEnabled != nil {
+		return f.riskEnabled()
+	}
+	return true
+}
+
+// seedRiskVectorFromDB 在引擎缓存未命中时从 ip_risk_vectors 补齐向量。
+//
+// 引擎缓存有 5 分钟 TTL、容量逐出，进程重启后更是全空。不补库的话，下一次
+// RecordEvent 会把零向量当起点，随后 UpsertRiskVector 又用这份只含一次增量的
+// 向量覆盖数据库里 7 天半衰期累积的历史——「事件溯源、重启不丢」在实现上失效。
+// 读库在锁外完成（与 loadScoreFromDB 同一纪律），且只在该 IP 缓存未命中时发生。
+func (f *Facts) seedRiskVectorFromDB(ip string) {
+	if f.riskEngine == nil || f.db == nil {
+		return
+	}
+	if _, ok := f.riskEngine.GetVector(ip); ok {
+		return
+	}
+	row, err := f.db.GetRiskVector(ip)
+	if err != nil {
+		f.logger.Warn("risk vector load failed", "ip", ip, "error", err)
+		return
+	}
+	if row == nil {
+		return
+	}
+	f.riskEngine.SetVector(ip, row.Vector, row.LastEventAt)
+}
+
 // RecordFailure 记一次失败尝试：内存扣分并记入待落盘量。
 func (f *Facts) RecordFailure(addr netip.Addr) {
+	ip := key(addr)
+	// 向量补齐必须在取 f.mu 之前：这是数据库读，持缓存锁做 I/O 会钉住整条判定链路。
+	// 开关关闭时不读库，也不记录。
+	riskActive := f.riskActive()
+	if riskActive {
+		f.seedRiskVectorFromDB(ip)
+	}
+
 	// 快速路径：标记条目并更新 LRU（持锁）。
 	f.mu.Lock()
-	e, evicted := f.touchLocked(key(addr))
+	e, evicted := f.touchLocked(ip)
 	f.loadScoreLocked(e)
 	f.mu.Unlock()
 
@@ -492,7 +603,7 @@ func (f *Facts) RecordFailure(addr netip.Addr) {
 	var readded *factsEntry
 	f.mu.Lock()
 	// 条目可能在解锁期间被逐出：重新挂回，扣分不能写在孤儿上。
-	e, readded = f.currentOrReaddLocked(key(addr))
+	e, readded = f.currentOrReaddLocked(ip)
 	if e.score > f.penalty {
 		e.score -= f.penalty
 	} else {
@@ -502,8 +613,7 @@ func (f *Facts) RecordFailure(addr netip.Addr) {
 
 	// 多维风险引擎：记录失败事件（feature flag 控制）
 	drops, dropIP, warnDrop := uint64(0), "", false
-	if f.riskEngine != nil && !f.stopped {
-		ip := key(addr)
+	if riskActive && !f.stopped {
 		f.riskEngine.RecordEvent(ip, risk.EventFailure, 1.0)
 		// 在事件入队时立即捕获向量快照，避免 InsertEvent（可能慢）与 GetVector
 		// 之间向量因衰减而变化，导致持久化的向量与事件不匹配。
@@ -562,10 +672,11 @@ func (f *Facts) warnEventDrop(ip string, drops uint64) {
 // 仅在 riskEngine != nil 时生效（feature flag 控制）。
 // eventType 和 increment 由调用方决定（如 ClassifyFailure 的返回值）。
 func (f *Facts) RecordRiskEvent(addr netip.Addr, eventType risk.EventType, increment float64) {
-	if f.riskEngine == nil {
+	if !f.riskActive() {
 		return
 	}
 	ip := key(addr)
+	f.seedRiskVectorFromDB(ip)
 	f.riskEngine.RecordEvent(ip, eventType, increment)
 	// 在事件入队时立即捕获向量快照（理由同 RecordFailure）。
 	vec, hasVec := f.riskEngine.GetVector(ip)
@@ -599,9 +710,9 @@ func (f *Facts) RiskVector(addr netip.Addr) (risk.RiskVector, bool) {
 	return f.riskEngine.GetVector(key(addr))
 }
 
-// RiskEngineEnabled 报告多维风险引擎是否启用。
+// RiskEngineEnabled 报告多维风险引擎此刻是否启用（构造存在且运行期开关打开）。
 func (f *Facts) RiskEngineEnabled() bool {
-	return f.riskEngine != nil
+	return f.riskActive()
 }
 
 // ReputationScore 返回该 IP 当前的信誉分（含本次失败，见调用契约的顺序要求）。
@@ -863,6 +974,7 @@ func (f *Facts) StartFlusher(stopCh <-chan struct{}) <-chan struct{} {
 				}
 			case <-reloadTicker.C:
 				f.reloadScores()
+				f.reloadBans()
 			}
 		}
 	}()

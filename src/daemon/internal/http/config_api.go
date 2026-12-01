@@ -214,6 +214,8 @@ func (h *APIHandlers) persistWebui(w http.ResponseWriter, cfg *config.Config, re
 	config.LockConfig()
 	cfg.Webui = updated
 	syncDdosToggles(cfg, updated)
+	syncDdosRates(cfg, updated)
+	syncCapacity(cfg, updated)
 	// 功能开关直接更新内存（这些字段不属于 webui 段，但有各自的配置段）
 	syncFeatureToggles(cfg, req)
 	config.UnlockConfig()
@@ -374,6 +376,28 @@ func syncDdosToggles(cfg *config.Config, w config.WebuiConfig) {
 	cfg.Ddos.DdosDetection = w.DdosDetection
 }
 
+// syncDdosRates 把面板的协议速率上限同步到 ddos 段。
+//
+// KernelConfigChange 读的是 cfg.Ddos.Max*，不读 cfg.Webui；不同步的话 PUT 只改文件与
+// 面板回显，内核仍按旧阈值运行，重启后 ddos 段（以及内核投影）也还是旧值。
+func syncDdosRates(cfg *config.Config, w config.WebuiConfig) {
+	cfg.Ddos.MaxSynPerSecond = w.MaxSynPerSecond
+	cfg.Ddos.MaxUDPPerSecond = w.MaxUDPPerSecond
+	cfg.Ddos.MaxICMPPerSecond = w.MaxICMPPerSecond
+	cfg.Ddos.MaxACKPerSecond = w.MaxACKPerSecond
+	cfg.Ddos.MaxRSTPerSecond = w.MaxRSTPerSecond
+	cfg.Ddos.MaxFINPerSecond = w.MaxFINPerSecond
+	cfg.Ddos.MaxRateEntries = w.MaxRateEntries
+}
+
+// syncCapacity 把面板的容量字段同步到 capacity 段（GET /stats 的回退分母）。
+func syncCapacity(cfg *config.Config, w config.WebuiConfig) {
+	cfg.Capacity.MaxBanEntries = w.MaxBanEntries
+	cfg.Capacity.MaxWhitelistEntries = w.MaxWhitelistEntries
+	cfg.Capacity.MaxRateEntries = w.MaxRateEntries
+	cfg.Capacity.MaxLocalIPCache = w.MaxLocalIPCache
+}
+
 // syncFeatureToggles 把面板的功能开关同步到各自的配置段。
 //
 // 调用方必须持有 config.LockConfig：写的是共享实例上的 cfg.RiskEngine / cfg.ThreatFeeds / cfg.Jails。
@@ -479,7 +503,8 @@ func patchWebuiYAML(content string, w config.WebuiConfig, req *UpdateConfigReque
 		"clear_logs_at":         w.ClearLogsAt,
 	}
 	// 三个检测开关同时写进 ddos 段：内核投影读这一段，重载也按 ddos 段取值。
-	// 其余 ddos 键（阈值、容量参数）保持原样。
+	// 六个协议速率上限同理：面板把它们持久化在 webui 段，而 KernelConfigChange 与
+	// 重载后的内核投影读的是 ddos 段。只写 webui 会让「PUT 成功、内核与重启后仍是旧值」。
 	ddos, _ := doc["ddos"].(map[string]any)
 	if ddos == nil {
 		ddos = map[string]any{}
@@ -487,7 +512,26 @@ func patchWebuiYAML(content string, w config.WebuiConfig, req *UpdateConfigReque
 	ddos["static_threshold"] = w.StaticThreshold
 	ddos["dynamic_threshold"] = w.DynamicThreshold
 	ddos["ddos_detection"] = w.DdosDetection
+	ddos["max_syn_per_second"] = w.MaxSynPerSecond
+	ddos["max_udp_per_second"] = w.MaxUDPPerSecond
+	ddos["max_icmp_per_second"] = w.MaxICMPPerSecond
+	ddos["max_ack_per_second"] = w.MaxACKPerSecond
+	ddos["max_rst_per_second"] = w.MaxRSTPerSecond
+	ddos["max_fin_per_second"] = w.MaxFINPerSecond
+	ddos["max_rate_entries"] = w.MaxRateEntries
 	doc["ddos"] = ddos
+
+	// 容量段是 GET /stats 在「内核没给 ban_capacity」时的回退来源（config.Capacity），
+	// 与面板同名的四个字段必须一起落盘，否则重启后回退值又变回旧配置。
+	capacity, _ := doc["capacity"].(map[string]any)
+	if capacity == nil {
+		capacity = map[string]any{}
+	}
+	capacity["max_ban_entries"] = w.MaxBanEntries
+	capacity["max_whitelist_entries"] = w.MaxWhitelistEntries
+	capacity["max_rate_entries"] = w.MaxRateEntries
+	capacity["max_local_ip_cache"] = w.MaxLocalIPCache
+	doc["capacity"] = capacity
 
 	// 功能开关写入各自的配置段
 	if req.RiskEngineEnabled != nil {

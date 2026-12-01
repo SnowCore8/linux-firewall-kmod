@@ -55,6 +55,9 @@ type APIConfig struct {
 	// 认证凭据（来自 config.MetricsUsername / MetricsPassword）
 	Username string
 	Password string
+	// Credentials 是凭据的活取值（每请求调用一次）。组合根传入读锁内读取活配置的
+	// 闭包后，SIGHUP 换凭据无需重启；为 nil 时回落到上面的静态 Username/Password。
+	Credentials func() (username, password string)
 
 	// 配置访问
 	GetCurrentConfig func() *config.Config
@@ -109,81 +112,81 @@ func (s *Server) RegisterRoutes(api *APIHandlers) {
 	//     errmodel FRAMEWORK_DEFAULT 声明的形状——handler 里不需要再自查 r.Method。
 	if api.metrics != nil {
 		s.HandleFunc(httpcontract.RouteGetMetrics,
-			RequireAuth(api.username, api.password, api.lockout, api.metrics.ServeHTTP))
+			api.RequireAuth(api.metrics.ServeHTTP))
 	}
 	if api.sse != nil {
 		s.HandleFunc(httpcontract.RouteGetApiV2Events,
-			RequireAuth(api.username, api.password, api.lockout, api.sse.ServeHTTP))
+			api.RequireAuth(api.sse.ServeHTTP))
 	}
 
 	// ---- 需认证：封禁管理 -----------------------------------------------------
 	s.HandleFunc(httpcontract.RouteGetApiV2Bans,
-		RequireAuth(api.username, api.password, api.lockout, api.ListBans))
+		api.RequireAuth(api.ListBans))
 	s.HandleFunc(httpcontract.RoutePostApiV2Bans,
-		RequireAuth(api.username, api.password, api.lockout, api.CreateBan))
+		api.RequireAuth(api.CreateBan))
 	s.HandleFunc(httpcontract.RouteDeleteApiV2BansIp,
-		RequireAuth(api.username, api.password, api.lockout, api.DeleteBan))
+		api.RequireAuth(api.DeleteBan))
 	s.HandleFunc(httpcontract.RouteGetApiV2BansIpDetail,
-		RequireAuth(api.username, api.password, api.lockout, api.BanDetail))
+		api.RequireAuth(api.BanDetail))
 	s.HandleFunc(httpcontract.RoutePostApiV2BansUnbanTemporary,
-		RequireAuth(api.username, api.password, api.lockout, api.UnbanAllTemporary))
+		api.RequireAuth(api.UnbanAllTemporary))
 	s.HandleFunc(httpcontract.RoutePostApiV2BansBatch,
-		RequireAuth(api.username, api.password, api.lockout, api.BatchBan))
+		api.RequireAuth(api.BatchBan))
 
 	// ---- 需认证：Jail ---------------------------------------------------------
 	s.HandleFunc(httpcontract.RouteGetApiV2Jails,
-		RequireAuth(api.username, api.password, api.lockout, api.ListJails))
+		api.RequireAuth(api.ListJails))
 	s.HandleFunc(httpcontract.RoutePutApiV2JailsName,
-		RequireAuth(api.username, api.password, api.lockout, api.UpdateJail))
+		api.RequireAuth(api.UpdateJail))
 
 	// ---- 需认证：配置 ---------------------------------------------------------
 	s.HandleFunc(httpcontract.RouteGetApiV2Config,
-		RequireAuth(api.username, api.password, api.lockout, api.GetConfig))
+		api.RequireAuth(api.GetConfig))
 	s.HandleFunc(httpcontract.RoutePutApiV2Config,
-		RequireAuth(api.username, api.password, api.lockout, api.UpdateConfig))
+		api.RequireAuth(api.UpdateConfig))
 
 	// ---- 需认证：白名单 -------------------------------------------------------
 	s.HandleFunc(httpcontract.RouteGetApiV2Whitelist,
-		RequireAuth(api.username, api.password, api.lockout, api.ListWhitelist))
+		api.RequireAuth(api.ListWhitelist))
 	s.HandleFunc(httpcontract.RoutePostApiV2Whitelist,
-		RequireAuth(api.username, api.password, api.lockout, api.AddWhitelist))
+		api.RequireAuth(api.AddWhitelist))
 	s.HandleFunc(httpcontract.RouteDeleteApiV2WhitelistCidr,
-		RequireAuth(api.username, api.password, api.lockout, api.RemoveWhitelist))
+		api.RequireAuth(api.RemoveWhitelist))
 	s.HandleFunc(httpcontract.RouteGetApiV2WhitelistRecommendations,
-		RequireAuth(api.username, api.password, api.lockout, api.GetWhitelistRecommendations))
+		api.RequireAuth(api.GetWhitelistRecommendations))
 
 	// ---- 需认证：速率 ---------------------------------------------------------
 	s.HandleFunc(httpcontract.RouteGetApiV2RatesCurrent,
-		RequireAuth(api.username, api.password, api.lockout, api.RatesCurrent))
+		api.RequireAuth(api.RatesCurrent))
 	s.HandleFunc(httpcontract.RouteGetApiV2RatesHistory,
-		RequireAuth(api.username, api.password, api.lockout, api.GetRatesHistory))
+		api.RequireAuth(api.GetRatesHistory))
 	s.HandleFunc(httpcontract.RouteGetApiV2RatesWindows,
-		RequireAuth(api.username, api.password, api.lockout, api.RatesWindows))
+		api.RequireAuth(api.RatesWindows))
 
 	// ---- 需认证：统计总览与内核快照 -------------------------------------------
 	//
 	// 这一组全部读事件泵发布的**同一份快照**（telemetry.Snapshot）：面板上的速率、协议
 	// 分布与 Top-N 因此出自同一次采样，不会出现「包大小图说 3 秒前、扫描者图说 8 秒前」。
 	s.HandleFunc(httpcontract.RouteGetApiV2Stats,
-		RequireAuth(api.username, api.password, api.lockout, api.Stats))
+		api.RequireAuth(api.Stats))
 	s.HandleFunc(httpcontract.RouteGetApiV2StatsHeatmap,
-		RequireAuth(api.username, api.password, api.lockout, api.Heatmap))
+		api.RequireAuth(api.Heatmap))
 	s.HandleFunc(httpcontract.RouteGetApiV2StatsPacketSizes,
-		RequireAuth(api.username, api.password, api.lockout, api.PacketSizes))
+		api.RequireAuth(api.PacketSizes))
 	s.HandleFunc(httpcontract.RouteGetApiV2StatsTtlDistribution,
-		RequireAuth(api.username, api.password, api.lockout, api.TtlDistribution))
+		api.RequireAuth(api.TtlDistribution))
 	s.HandleFunc(httpcontract.RouteGetApiV2StatsIpFragments,
-		RequireAuth(api.username, api.password, api.lockout, api.IpFragments))
+		api.RequireAuth(api.IpFragments))
 	s.HandleFunc(httpcontract.RouteGetApiV2StatsUdpPorts,
-		RequireAuth(api.username, api.password, api.lockout, api.UdpPorts))
+		api.RequireAuth(api.UdpPorts))
 	s.HandleFunc(httpcontract.RouteGetApiV2StatsIcmpTypes,
-		RequireAuth(api.username, api.password, api.lockout, api.IcmpTypes))
+		api.RequireAuth(api.IcmpTypes))
 	s.HandleFunc(httpcontract.RouteGetApiV2StatsPortScanners,
-		RequireAuth(api.username, api.password, api.lockout, api.PortScanners))
+		api.RequireAuth(api.PortScanners))
 	s.HandleFunc(httpcontract.RouteGetApiV2StatsServiceProbes,
-		RequireAuth(api.username, api.password, api.lockout, api.ServiceProbes))
+		api.RequireAuth(api.ServiceProbes))
 	s.HandleFunc(httpcontract.RouteGetApiV2StatsAnomalies,
-		RequireAuth(api.username, api.password, api.lockout, api.Anomalies))
+		api.RequireAuth(api.Anomalies))
 
 	// ---- 需认证：统计子路由（历史库分析面）------------------------------------
 	//
@@ -191,59 +194,59 @@ func (s *Server) RegisterRoutes(api *APIHandlers) {
 	// attack-geo）与其余各条不同：契约没给它们编业务码，读不到数据时回空读数 + 一句
 	// summary，而不是 50002/50003。理由与逐条口径见 handlers.go 的包注释与契约 note。
 	s.HandleFunc(httpcontract.RouteGetApiV2StatsRecidivism,
-		RequireAuth(api.username, api.password, api.lockout, api.Recidivism))
+		api.RequireAuth(api.Recidivism))
 	s.HandleFunc(httpcontract.RouteGetApiV2StatsReputation,
-		RequireAuth(api.username, api.password, api.lockout, api.Reputation))
+		api.RequireAuth(api.Reputation))
 	s.HandleFunc(httpcontract.RouteGetApiV2StatsBanEffectiveness,
-		RequireAuth(api.username, api.password, api.lockout, api.BanEffectiveness))
+		api.RequireAuth(api.BanEffectiveness))
 	s.HandleFunc(httpcontract.RouteGetApiV2StatsBanDurationHistogram,
-		RequireAuth(api.username, api.password, api.lockout, api.BanDurationHistogram))
+		api.RequireAuth(api.BanDurationHistogram))
 	s.HandleFunc(httpcontract.RouteGetApiV2StatsAttackGeo,
-		RequireAuth(api.username, api.password, api.lockout, api.AttackGeo))
+		api.RequireAuth(api.AttackGeo))
 	s.HandleFunc(httpcontract.RouteGetApiV2StatsPeriodicAttackers,
-		RequireAuth(api.username, api.password, api.lockout, api.PeriodicAttackers))
+		api.RequireAuth(api.PeriodicAttackers))
 	s.HandleFunc(httpcontract.RouteGetApiV2StatsCollaborativeAttacks,
-		RequireAuth(api.username, api.password, api.lockout, api.CollaborativeAttacks))
+		api.RequireAuth(api.CollaborativeAttacks))
 	s.HandleFunc(httpcontract.RouteGetApiV2StatsNetworkDistribution,
-		RequireAuth(api.username, api.password, api.lockout, api.NetworkDistribution))
+		api.RequireAuth(api.NetworkDistribution))
 	s.HandleFunc(httpcontract.RouteGetApiV2StatsAttackPredictions,
-		RequireAuth(api.username, api.password, api.lockout, api.AttackPredictions))
+		api.RequireAuth(api.AttackPredictions))
 	s.HandleFunc(httpcontract.RouteGetApiV2StatsBanDurationRecommendations,
-		RequireAuth(api.username, api.password, api.lockout, api.BanDurationRecommendations))
+		api.RequireAuth(api.BanDurationRecommendations))
 	s.HandleFunc(httpcontract.RouteGetApiV2StatsThresholdRecommendations,
-		RequireAuth(api.username, api.password, api.lockout, api.ThresholdRecommendations))
+		api.RequireAuth(api.ThresholdRecommendations))
 	s.HandleFunc(httpcontract.RouteGetApiV2StatsSseStatus,
-		RequireAuth(api.username, api.password, api.lockout, api.SSEStatus))
+		api.RequireAuth(api.SSEStatus))
 
 	// ---- 需认证：风险引擎 -----------------------------------------------------
 	s.HandleFunc(httpcontract.RouteGetApiV2RiskVectors,
-		RequireAuth(api.username, api.password, api.lockout, api.ListRiskVectors))
+		api.RequireAuth(api.ListRiskVectors))
 	s.HandleFunc(httpcontract.RouteGetApiV2RiskVectorsIp,
-		RequireAuth(api.username, api.password, api.lockout, api.RiskVectors))
+		api.RequireAuth(api.RiskVectors))
 	s.HandleFunc(httpcontract.RouteGetApiV2RiskEventsIp,
-		RequireAuth(api.username, api.password, api.lockout, api.RiskEvents))
+		api.RequireAuth(api.RiskEvents))
 
 	// ---- 需认证：日志 ---------------------------------------------------------
 	s.HandleFunc(httpcontract.RouteGetApiV2Logs,
-		RequireAuth(api.username, api.password, api.lockout, api.GetLogs))
+		api.RequireAuth(api.GetLogs))
 	if api.logStream != nil {
 		s.HandleFunc(httpcontract.RouteGetApiV2LogsStream,
-			RequireAuth(api.username, api.password, api.lockout, api.StreamLogs))
+			api.RequireAuth(api.StreamLogs))
 	}
 
 	// ---- 需认证：威胁情报源 ---------------------------------------------------
 	s.HandleFunc(httpcontract.RouteGetApiV2ThreatFeeds,
-		RequireAuth(api.username, api.password, api.lockout, api.ListThreatFeeds))
+		api.RequireAuth(api.ListThreatFeeds))
 	s.HandleFunc(httpcontract.RoutePostApiV2ThreatFeedsSync,
-		RequireAuth(api.username, api.password, api.lockout, api.SyncThreatFeed))
+		api.RequireAuth(api.SyncThreatFeed))
 	s.HandleFunc(httpcontract.RouteGetApiV2ThreatFeedsId,
-		RequireAuth(api.username, api.password, api.lockout, api.GetThreatFeed))
+		api.RequireAuth(api.GetThreatFeed))
 
 	// ---- 需认证：综合分析 -----------------------------------------------------
 	s.HandleFunc(httpcontract.RouteGetApiV2AnalysisSummary,
-		RequireAuth(api.username, api.password, api.lockout, api.AnalysisSummary))
+		api.RequireAuth(api.AnalysisSummary))
 	s.HandleFunc(httpcontract.RouteGetApiV2AnalysisIpIp,
-		RequireAuth(api.username, api.password, api.lockout, api.AnalysisIp))
+		api.RequireAuth(api.AnalysisIp))
 }
 
 // APIHandlers 是 REST API 的路由处理器集合：封禁、白名单、配置、日志、分析等端点。
@@ -265,8 +268,9 @@ type APIHandlers struct {
 	configFileMu    sync.Mutex // 保护配置文件读写，防止并发更新丢失
 
 	// 认证凭据
-	username string
-	password string
+	username    string
+	password    string
+	credentials func() (username, password string)
 
 	// 配置访问
 	getCurrentConfig func() *config.Config
@@ -314,6 +318,7 @@ func NewAPIHandlers(cfg APIConfig) *APIHandlers {
 		lockout:           cfg.Lockout,
 		username:          cfg.Username,
 		password:          cfg.Password,
+		credentials:       cfg.Credentials,
 		getCurrentConfig:  cfg.GetCurrentConfig,
 		getConfigPath:     cfg.GetConfigPath,
 		jailController:    cfg.JailController,

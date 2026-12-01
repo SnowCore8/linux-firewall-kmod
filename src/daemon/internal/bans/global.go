@@ -110,6 +110,38 @@ func (w *Whitelist) Contains(addr netip.Addr) bool {
 	return false
 }
 
+// Replace 用给定前缀集合整体替换镜像，返回内容是否发生变化。
+//
+// 供周期对账使用：内核白名单表是执行面的真相，启动时镜像为空、事件也可能丢失，
+// 只增不删/只删不增都会与内核分叉。输入按与 Add 相同的键归一，重复项自动折叠。
+func (w *Whitelist) Replace(prefixes []netip.Prefix) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	next := make(map[string]netip.Prefix, len(prefixes))
+	for _, prefix := range prefixes {
+		if !prefix.IsValid() {
+			continue
+		}
+		next[whitelistKey(prefix)] = prefix.Masked()
+	}
+
+	if len(next) == len(w.entries) {
+		same := true
+		for key := range next {
+			if _, ok := w.entries[key]; !ok {
+				same = false
+				break
+			}
+		}
+		if same {
+			return false
+		}
+	}
+	w.entries = next
+	return true
+}
+
 // List 返回全部键（归一后的 CIDR 文本），按 IPv4 在前、IPv6 在后排序，
 // 各自按前缀文本升序。同样的条目集合，任意两次调用得到的序列相同。
 func (w *Whitelist) List() []string {

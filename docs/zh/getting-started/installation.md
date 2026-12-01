@@ -228,6 +228,7 @@ sudo rmmod firewall
 |------|--------|------|
 | `fw_ban_time` | 600 | 默认封禁时长（秒） |
 | `state_file` | `/var/lib/firewall/state` | 封禁与白名单的状态文件 |
+| `state_save_interval` | 60 | 有变更时状态快照的周期落盘间隔（秒；0 = 只在卸载时保存） |
 | `fw_max_bans_per_second` | 200 | 每秒最多新增多少条封禁 |
 | `fw_max_ban_entries` | 65535 | 封禁表条目上限 |
 | `fw_max_whitelist_entries` | 65535 | 白名单条目上限 |

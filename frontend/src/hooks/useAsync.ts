@@ -186,19 +186,27 @@ export function useAsync<T>(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled, scheduleNext])
 
-  // 启停：enabled 由 false→true 或首屏时发起
+  // 启停：enabled 由 false→true 或首屏时发起；**仅轮询间隔变化**只重排定时器。
+  // SSE 状态抖动会让 refreshInterval 在 0/30s 之间摆动，若每次都 run()，页面会重复
+  // 整页取数并闪表格遮罩。
+  const readyKeyRef = useRef<string | null>(null)
   useEffect(() => {
     if (!enabled) {
       abortRef.current?.abort()
       clearTimer()
+      readyKeyRef.current = null
       return
     }
-    if (immediate) run()
+    // 同一「启用 + immediate」组合下改间隔不重新取数。
+    const readyKey = immediate ? 'immediate' : 'deferred'
+    const shouldRun = readyKeyRef.current !== readyKey
+    readyKeyRef.current = readyKey
+    if (immediate && shouldRun) run()
     else scheduleNext()
     return () => {
       clearTimer()
     }
-    // run/scheduleNext 依赖 enabled 与 refreshInterval；仅在启停或间隔变化时重建
+    // run/scheduleNext 依赖 enabled 与 refreshInterval；仅在启停/立即取变化时重跑
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled, refreshInterval, immediate])
 

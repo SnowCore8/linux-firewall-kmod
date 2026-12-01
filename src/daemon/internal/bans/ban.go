@@ -90,6 +90,19 @@ func ValidateIP(text string) (ValidatedIP, error) {
 	return ValidatedIP{Addr: addr, Num: 0}, nil
 }
 
+// NumForAddr 返回地址的稳定整数键：IPv4 按本机字节序取 u32，IPv6 记 0。
+//
+// 它只服务于镜像条目的相等比较，**不做可封禁性校验**：内核封禁表是执行面的真相，
+// 即使某个地址不在下发层的允许集合里（例如 procfs 手工写入的链路本地地址），
+// 事件与对账也必须用同一个键把它反映到面板与解封接口上。
+func NumForAddr(addr netip.Addr) uint32 {
+	addr = addr.Unmap()
+	if !addr.Is4() {
+		return 0
+	}
+	return nativeUint32(addr.As4())
+}
+
 // nativeUint32 按本机字节序把 4 字节读成 u32，复刻旧实现的 from_ne_bytes。
 func nativeUint32(b [4]byte) uint32 {
 	if isBigEndian {

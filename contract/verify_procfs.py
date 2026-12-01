@@ -488,7 +488,11 @@ def check_artifacts() -> list[str]:
 
     cc = os.environ.get("CC") or shutil.which("cc")
     if not cc:
-        print("  跳过  C 头语法检查（未找到 cc）")
+        if os.environ.get("CONTRACT_REQUIRE_TOOLS") == "1":
+            problems.append("C 头语法检查未执行：未找到 cc（CONTRACT_REQUIRE_TOOLS=1）")
+            print("  失败  C 头语法检查（未找到 cc）")
+        else:
+            print("  跳过  C 头语法检查（未找到 cc）")
         print()
         return problems
 

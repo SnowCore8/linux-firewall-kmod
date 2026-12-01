@@ -213,7 +213,9 @@ build_smart() {
     else
         log_warn "当前运行内核的头文件未安装"
         echo
-        detect_compatibility
+        # 兼容性检测在这里只是信息：当前内核缺头文件正是要走「找兼容版本」的分支，
+        # 它返回非零不能把 set -e 触发成整体退出。
+        detect_compatibility || true
         echo
         
         # 查找兼容的版本
@@ -257,7 +259,8 @@ build_smart() {
 # 编译所有可用版本
 build_all() {
     log_info "编译所有可用的内核版本..."
-    detect_compatibility
+    # 同上：检测结果不影响「编译所有已安装版本」的流程，不能让 set -e 提前退出。
+    detect_compatibility || true
     echo
     
     local versions=()
@@ -308,8 +311,8 @@ main() {
         build_all
         
     elif [ "$1" = "--list" ]; then
-        # 列出可用版本与兼容性
-        detect_compatibility
+        # 列出可用版本与兼容性：信息命令，缺头文件不是失败
+        detect_compatibility || true
         
     elif [ "$1" = "--check" ]; then
         # 仅检测兼容性

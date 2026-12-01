@@ -22,11 +22,11 @@
  *      实际 jiffies 间隔并据此折算，不再依赖任何跨模块常数。
  *   5. **控制面权限用 netlink_capable(skb, CAP_NET_ADMIN)**，与旧实现一致但
  *      用 6.17 存在的声明（linux/netlink.h）。
- *   6. **单守护进程互斥**：portid 独占；注册时**先探活**旧 portid，已死则立即放行
- *      接管，30 秒活动超时退居「活着但卡死」的兜底。旧实现只有超时这一条判据，
- *      于是 daemon 崩溃（SIGKILL / OOM / panic 都不发注销报文）后最长 30 秒内谁的
- *      注册都会被拒——服务管理器在这段窗口里反复重启也起不来。探活见
- *      `fw_nl_daemon_alive()`。
+ *   6. **单守护进程互斥**：portid 独占；接管**只能**通过 DAEMON_REGISTER 取得，该路径
+ *      先探活旧 portid，已死则立即放行，30 秒活动超时是「活着但卡死」的兜底。其他
+ *      任何报文类型都不接受租约转移：未注册 portid 一律 -EPERM，即使旧 portid 已静默
+ *      超过 30 秒。静默不等于死亡（卡死的 daemon 同样静默），而无需握手的接管意味着
+ *      任何拿到 CAP_NET_ADMIN 的进程都能顶替执行面。探活见 `fw_nl_daemon_alive()`。
  *
  * 上下文：netlink input 回调在发送方（daemon 进程）上下文中执行，可睡眠，
  * 因此 SET_CONFIG 触发的 fw_rate_clear_all()（on_each_cpu 同步等待）是安全的。
@@ -41,6 +41,7 @@
 #include <linux/jiffies.h>
 #include <linux/netlink.h>
 #include <linux/skbuff.h>
+#include <linux/slab.h>
 #include <net/net_namespace.h>
 #include <net/netlink.h>
 #include <net/sock.h>
@@ -58,7 +59,7 @@
 /* 事件多播组；daemon 订阅组 1（与旧实现一致，属冻结面） */
 #define FW_NL_GROUP 1
 
-/* 单守护进程互斥兜底：30 秒无消息视为死亡，允许新守护进程接管；注册另先探活（见 fw_nl_daemon_alive） */
+/* 单守护进程互斥兜底：30 秒无消息视为死亡，允许新守护进程通过注册接管；注册另先探活（见 fw_nl_daemon_alive） */
 #define FW_NL_DAEMON_TIMEOUT (30 * HZ)
 
 /*
@@ -391,31 +392,309 @@ static void fw_nl_page(u32 *limit, u32 page_max) {
     *limit = page_max;
 }
 
-static void fw_nl_send_bans_page(u32 portid, u32 seq, u32 offset, u32 limit, u32 total) {
+/* ============================================================================
+ * 分页快照会话
+ *
+ * LIST_* 原本直接对可变哈希表按下标取页：两次请求之间只要有增删，后面的页就会
+ * 漏项或重复。daemon 把这种中间态当成「内核真相」去对账，结果是把仍在生效的封禁
+ * 当成已解封，或把同一条目记两次。
+ *
+ * 这里改成「一次枚举 = 一份冻结行集」：offset == 0 建立快照（按当时的表内容拷贝），
+ * 后续页只从快照取，走完即释放；超过 TTL 的会话由下一次分配回收。分配失败或会话
+ * 丢失时退回实时分页并告警——降级仍可用，只是丢了冻结语义。
+ *
+ * 快照会话是内核内部状态，不是线格式报文，因此不叫 fw_nl_*，免得与契约结构混淆。
+ * ==========================================================================*/
+
+union fw_nl_row {
+  struct fw_ban_row ban;
+  struct fw_wl_row wl;
+  struct fw_rate_row rate;
+};
+
+enum fw_nl_snap_kind {
+  FW_NL_SNAP_BANS = 0,
+  FW_NL_SNAP_WL,
+  FW_NL_SNAP_RATES,
+  FW_NL_SNAP_KINDS,
+};
+
+/* 会话槽位：三类表各留两份，够「泵周期采样 + 面板手动刷新」并发 */
+#define FW_NL_SNAP_SLOTS 6
+/* 会话 TTL：一页之内没续上就作废，避免快照长期占内存 */
+#define FW_NL_SNAP_TTL (30 * HZ)
+/* 单份快照的行数上限：行宽约 96B，65536 行约 6.3MB，走 kvcalloc */
+#define FW_NL_SNAP_MAX_ROWS 65536U
+
+struct fw_list_snap {
+  u32 portid;
+  u32 count;
+  u32 next;
+  unsigned long expires;
+  u8 kind;
+  bool used;
+  union fw_nl_row *rows;
+};
+
+static struct fw_list_snap fw_nl_snaps[FW_NL_SNAP_SLOTS];
+static DEFINE_MUTEX(fw_nl_snap_lock);
+
+static u32 fw_nl_snap_live_total(u8 kind) {
+  switch (kind) {
+  case FW_NL_SNAP_BANS:
+    return fw_ban_count();
+  case FW_NL_SNAP_WL:
+    return fw_wl_count();
+  default:
+    return fw_rate_count();
+  }
+}
+
+/* 实时取一页到 union 行数组（快照构建与降级路径共用） */
+static u32 fw_nl_snap_live_page(u8 kind, u32 offset, u32 limit, union fw_nl_row *out) {
+  void *tmp;
+  size_t row_size;
+  u32 got, i;
+
+  if (!limit)
+    return 0;
+
+  switch (kind) {
+  case FW_NL_SNAP_BANS:
+    row_size = sizeof(struct fw_ban_row);
+    break;
+  case FW_NL_SNAP_WL:
+    row_size = sizeof(struct fw_wl_row);
+    break;
+  default:
+    row_size = sizeof(struct fw_rate_row);
+    break;
+  }
+
+  tmp = kvcalloc(limit, row_size, GFP_KERNEL);
+  if (!tmp)
+    return 0;
+
+  switch (kind) {
+  case FW_NL_SNAP_BANS: {
+    struct fw_ban_row *r = tmp;
+
+    got = fw_ban_fill_entries(offset, limit, r);
+    for (i = 0; i < got; i++)
+      out[i].ban = r[i];
+    break;
+  }
+  case FW_NL_SNAP_WL: {
+    struct fw_wl_row *r = tmp;
+
+    got = fw_wl_fill_entries(offset, limit, r);
+    for (i = 0; i < got; i++)
+      out[i].wl = r[i];
+    break;
+  }
+  default: {
+    struct fw_rate_row *r = tmp;
+
+    got = fw_rate_fill_entries(offset, limit, r);
+    for (i = 0; i < got; i++)
+      out[i].rate = r[i];
+    break;
+  }
+  }
+
+  kvfree(tmp);
+  return got;
+}
+
+/* 分块把当前表拷进冻结行集；返回实际拷到的条数 */
+static u32 fw_nl_snap_collect(u8 kind, union fw_nl_row *rows, u32 cap) {
+  u32 total = 0;
+
+  while (total < cap) {
+    u32 want = min_t(u32, FW_NL_DEFAULT_PAGE, cap - total);
+    u32 got = fw_nl_snap_live_page(kind, total, want, rows + total);
+
+    if (!got)
+      break;
+    total += got;
+    if (got < want)
+      break;
+  }
+  return total;
+}
+
+static void fw_nl_snap_release_locked(struct fw_list_snap *s) {
+  kvfree(s->rows);
+  memset(s, 0, sizeof(*s));
+}
+
+static struct fw_list_snap *fw_nl_snap_find_locked(u8 kind, u32 portid, u32 offset) {
+  u32 i;
+
+  for (i = 0; i < FW_NL_SNAP_SLOTS; i++) {
+    struct fw_list_snap *s = &fw_nl_snaps[i];
+
+    if (!s->used || s->kind != kind || s->portid != portid || s->next != offset)
+      continue;
+    if (time_after(jiffies, s->expires)) {
+      fw_nl_snap_release_locked(s);
+      return NULL;
+    }
+    return s;
+  }
+  return NULL;
+}
+
+/*
+ * 分配一个会话槽并把行集容量设为当前表计数（后续由调用方填充）。
+ * 表超过行数上限或内存不够时返回 NULL，调用方退回实时分页。
+ */
+static struct fw_list_snap *fw_nl_snap_alloc_locked(u8 kind, u32 portid) {
+  struct fw_list_snap *s = NULL;
+  u32 n, i;
+
+  for (i = 0; i < FW_NL_SNAP_SLOTS; i++) {
+    if (!fw_nl_snaps[i].used) {
+      s = &fw_nl_snaps[i];
+      break;
+    }
+  }
+  if (!s) {
+    for (i = 0; i < FW_NL_SNAP_SLOTS; i++) {
+      if (time_after(jiffies, fw_nl_snaps[i].expires)) {
+        fw_nl_snap_release_locked(&fw_nl_snaps[i]);
+        s = &fw_nl_snaps[i];
+        break;
+      }
+    }
+  }
+  if (!s) {
+    /* 仍然满：回收最早到期的（最不可能还在续页），保证新枚举不会无故降级 */
+    s = &fw_nl_snaps[0];
+    for (i = 1; i < FW_NL_SNAP_SLOTS; i++)
+      if (time_before(fw_nl_snaps[i].expires, s->expires))
+        s = &fw_nl_snaps[i];
+    fw_nl_snap_release_locked(s);
+  }
+
+  n = fw_nl_snap_live_total(kind);
+  if (n > FW_NL_SNAP_MAX_ROWS)
+    return NULL;
+
+  memset(s, 0, sizeof(*s));
+  s->portid = portid;
+  s->kind = kind;
+  s->used = true;
+  s->count = n;
+  s->expires = jiffies + FW_NL_SNAP_TTL;
+  if (n) {
+    s->rows = kvcalloc(n, sizeof(*s->rows), GFP_KERNEL);
+    if (!s->rows) {
+      memset(s, 0, sizeof(*s));
+      return NULL;
+    }
+  }
+  return s;
+}
+
+/* 释放全部会话（netlink 退出时）；行集是本模块的拷贝，不引用任何表节点。 */
+static void fw_nl_snap_reset(void) {
+  u32 i;
+
+  mutex_lock(&fw_nl_snap_lock);
+  for (i = 0; i < FW_NL_SNAP_SLOTS; i++)
+    if (fw_nl_snaps[i].used)
+      fw_nl_snap_release_locked(&fw_nl_snaps[i]);
+  mutex_unlock(&fw_nl_snap_lock);
+}
+
+/*
+ * 取一页：offset == 0 建立新快照，否则必须在会话里续页。
+ * *total 返回「本次枚举的总条数」（快照条数，或降级时的实时表计数）。
+ */
+static u32 fw_nl_snap_page(u8 kind, u32 portid, u32 offset, u32 limit,
+                           union fw_nl_row *out, u32 *total) {
+  struct fw_list_snap *s;
+  u32 got = 0;
+
+  mutex_lock(&fw_nl_snap_lock);
+
+  if (!offset) {
+    u32 planned, i;
+
+    /* 同一 portid 的同类旧会话作废：offset == 0 就是「重新枚举一次」 */
+    for (i = 0; i < FW_NL_SNAP_SLOTS; i++) {
+      struct fw_list_snap *old = &fw_nl_snaps[i];
+
+      if (old->used && old->kind == kind && old->portid == portid)
+        fw_nl_snap_release_locked(old);
+    }
+
+    s = fw_nl_snap_alloc_locked(kind, portid);
+    if (s) {
+      planned = s->count;
+      if (planned)
+        s->count = fw_nl_snap_collect(kind, s->rows, planned);
+      if (planned && !s->count) {
+        /* 采集失败：不能把空表当成「内核真相」报给 daemon */
+        fw_nl_snap_release_locked(s);
+        s = NULL;
+      } else {
+        s->next = 0;
+        s->expires = jiffies + FW_NL_SNAP_TTL;
+      }
+    }
+  } else {
+    s = fw_nl_snap_find_locked(kind, portid, offset);
+  }
+
+  if (s) {
+    *total = s->count;
+    if (offset < s->count) {
+      got = min_t(u32, limit, s->count - offset);
+      memcpy(out, s->rows + offset, (size_t)got * sizeof(*out));
+    }
+    s->next = offset + got;
+    if (s->next >= s->count)
+      fw_nl_snap_release_locked(s); /* 枚举走完 */
+    else
+      s->expires = jiffies + FW_NL_SNAP_TTL;
+    mutex_unlock(&fw_nl_snap_lock);
+    return got;
+  }
+
+  mutex_unlock(&fw_nl_snap_lock);
+
+  if (offset)
+    pr_warn_ratelimited(
+      "netlink: 分页快照缺失（kind=%u offset=%u），退回实时分页\n", kind, offset);
+  *total = fw_nl_snap_live_total(kind);
+  return fw_nl_snap_live_page(kind, offset, limit, out);
+}
+
+static void fw_nl_send_bans_page(u32 portid, u32 seq, u32 offset, u32 limit) {
   struct sk_buff *skb;
   struct nlmsghdr *nlh;
   struct fw_list_bans_response *r;
-  struct fw_ban_row *rows;
+  union fw_nl_row *rows;
   struct fw_ban_entry *out;
-  u32 got, i;
+  u32 got, total = 0, i;
   int ret;
 
   fw_nl_page(&limit, FW_NL_BANS_PAGE_MAX);
-  if (offset >= total)
-    limit = 0;
 
-  rows = kcalloc(limit ? limit : 1, sizeof(*rows), GFP_KERNEL);
+  rows = kvcalloc(limit ? limit : 1, sizeof(*rows), GFP_KERNEL);
   if (!rows) {
     fw_nl_send_cmd_result(
       portid, FW_MSG_TYPE_LIST_BANS_QUERY, -ENOMEM, FW_ADDR_FAMILY_INET, NULL);
     return;
   }
-  got = limit ? fw_ban_fill_entries(offset, limit, rows) : 0;
+  got = fw_nl_snap_page(FW_NL_SNAP_BANS, portid, offset, limit, rows, &total);
 
   nlh = fw_nl_begin(
     &skb, sizeof(*r) + got * sizeof(*out), FW_MSG_TYPE_LIST_BANS_RESPONSE, seq);
   if (!nlh) {
-    kfree(rows);
+    kvfree(rows);
     return;
   }
 
@@ -426,17 +705,19 @@ static void fw_nl_send_bans_page(u32 portid, u32 seq, u32 offset, u32 limit, u32
 
   out = (struct fw_ban_entry *)(r + 1);
   for (i = 0; i < got; i++) {
-    out[i].af = rows[i].af;
-    out[i].is_permanent = rows[i].is_permanent;
-    out[i].prefix_len = rows[i].prefix_len;
-    out[i].duration_secs = cpu_to_be32(rows[i].duration_secs);
-    out[i].banned_at = cpu_to_be64(rows[i].banned_at);
-    fw_nl_copy_addr(out[i].addr, rows[i].af, &rows[i].addr);
-    fw_nl_copy_str(out[i].jail_name, sizeof(out[i].jail_name), rows[i].jail_name);
-    fw_nl_copy_str(out[i].reason, sizeof(out[i].reason), rows[i].reason);
+    const struct fw_ban_row *br = &rows[i].ban;
+
+    out[i].af = br->af;
+    out[i].is_permanent = br->is_permanent;
+    out[i].prefix_len = br->prefix_len;
+    out[i].duration_secs = cpu_to_be32(br->duration_secs);
+    out[i].banned_at = cpu_to_be64(br->banned_at);
+    fw_nl_copy_addr(out[i].addr, br->af, &br->addr);
+    fw_nl_copy_str(out[i].jail_name, sizeof(out[i].jail_name), br->jail_name);
+    fw_nl_copy_str(out[i].reason, sizeof(out[i].reason), br->reason);
   }
 
-  kfree(rows);
+  kvfree(rows);
 
   ret = netlink_unicast(fw_nl_sock, skb, portid, MSG_DONTWAIT);
   if (ret < 0)
@@ -470,31 +751,29 @@ static void fw_nl_send_stats_response(u32 portid, u32 seq) {
     pr_warn_ratelimited("StatsResponse 单播失败: %d\n", ret);
 }
 
-static void fw_nl_send_whitelist_page(u32 portid, u32 seq, u32 offset, u32 limit, u32 total) {
+static void fw_nl_send_whitelist_page(u32 portid, u32 seq, u32 offset, u32 limit) {
   struct sk_buff *skb;
   struct nlmsghdr *nlh;
   struct fw_list_whitelist_response *r;
   struct fw_whitelist_entry *out;
-  struct fw_wl_row *rows;
-  u32 got, i;
+  union fw_nl_row *rows;
+  u32 got, total = 0, i;
   int ret;
 
   fw_nl_page(&limit, FW_NL_WL_PAGE_MAX);
-  if (offset >= total)
-    limit = 0;
 
-  rows = kcalloc(limit ? limit : 1, sizeof(*rows), GFP_KERNEL);
+  rows = kvcalloc(limit ? limit : 1, sizeof(*rows), GFP_KERNEL);
   if (!rows) {
     fw_nl_send_cmd_result(portid, FW_MSG_TYPE_LIST_WHITELIST_QUERY, -ENOMEM,
                           FW_ADDR_FAMILY_INET, NULL);
     return;
   }
-  got = limit ? fw_wl_fill_entries(offset, limit, rows) : 0;
+  got = fw_nl_snap_page(FW_NL_SNAP_WL, portid, offset, limit, rows, &total);
 
   nlh = fw_nl_begin(&skb, sizeof(*r) + got * sizeof(*out),
                     FW_MSG_TYPE_LIST_WHITELIST_RESPONSE, seq);
   if (!nlh) {
-    kfree(rows);
+    kvfree(rows);
     return;
   }
 
@@ -505,13 +784,15 @@ static void fw_nl_send_whitelist_page(u32 portid, u32 seq, u32 offset, u32 limit
 
   out = (struct fw_whitelist_entry *)(r + 1);
   for (i = 0; i < got; i++) {
-    out[i].af = rows[i].af;
-    out[i].prefix_len = rows[i].prefix_len;
-    fw_nl_copy_addr(out[i].addr, rows[i].af, &rows[i].addr);
-    fw_nl_copy_str(out[i].device, sizeof(out[i].device), rows[i].device_name);
+    const struct fw_wl_row *wr = &rows[i].wl;
+
+    out[i].af = wr->af;
+    out[i].prefix_len = wr->prefix_len;
+    fw_nl_copy_addr(out[i].addr, wr->af, &wr->addr);
+    fw_nl_copy_str(out[i].device, sizeof(out[i].device), wr->device_name);
   }
 
-  kfree(rows);
+  kvfree(rows);
 
   ret = netlink_unicast(fw_nl_sock, skb, portid, MSG_DONTWAIT);
   if (ret < 0)
@@ -542,14 +823,14 @@ static u32 fw_nl_rates_elapsed_secs(void) {
   return elapsed ? elapsed : 1;
 }
 
-static void fw_nl_send_rates_page(u32 portid, u32 seq, u32 offset, u32 limit, u32 total) {
+static void fw_nl_send_rates_page(u32 portid, u32 seq, u32 offset, u32 limit) {
   struct sk_buff *skb;
   struct nlmsghdr *nlh;
   struct fw_list_rates_response *r;
   struct fw_rate_entry *out;
-  struct fw_rate_row *rows;
+  union fw_nl_row *rows;
   u64 pps, bps;
-  u32 got, i;
+  u32 got, total = 0, i;
   int ret;
 
   /*
@@ -572,21 +853,19 @@ static void fw_nl_send_rates_page(u32 portid, u32 seq, u32 offset, u32 limit, u3
   }
 
   fw_nl_page(&limit, FW_NL_RATES_PAGE_MAX);
-  if (offset >= total)
-    limit = 0;
 
-  rows = kcalloc(limit ? limit : 1, sizeof(*rows), GFP_KERNEL);
+  rows = kvcalloc(limit ? limit : 1, sizeof(*rows), GFP_KERNEL);
   if (!rows) {
     fw_nl_send_cmd_result(
       portid, FW_MSG_TYPE_LIST_RATES_QUERY, -ENOMEM, FW_ADDR_FAMILY_INET, NULL);
     return;
   }
-  got = limit ? fw_rate_fill_entries(offset, limit, rows) : 0;
+  got = fw_nl_snap_page(FW_NL_SNAP_RATES, portid, offset, limit, rows, &total);
 
   nlh = fw_nl_begin(
     &skb, sizeof(*r) + got * sizeof(*out), FW_MSG_TYPE_LIST_RATES_RESPONSE, seq);
   if (!nlh) {
-    kfree(rows);
+    kvfree(rows);
     return;
   }
 
@@ -599,21 +878,23 @@ static void fw_nl_send_rates_page(u32 portid, u32 seq, u32 offset, u32 limit, u3
 
   out = (struct fw_rate_entry *)(r + 1);
   for (i = 0; i < got; i++) {
-    out[i].af = rows[i].af;
+    const struct fw_rate_row *rr = &rows[i].rate;
+
+    out[i].af = rr->af;
     memset(out[i].pad, 0, sizeof(out[i].pad));
-    out[i].packets = cpu_to_be64(rows[i].packets);
-    out[i].bytes = cpu_to_be64(rows[i].bytes);
-    out[i].syn_packets = cpu_to_be64(rows[i].syn_packets);
-    out[i].udp_packets = cpu_to_be64(rows[i].udp_packets);
-    out[i].icmp_packets = cpu_to_be64(rows[i].icmp_packets);
-    out[i].ack_packets = cpu_to_be64(rows[i].ack_packets);
-    out[i].rst_packets = cpu_to_be64(rows[i].rst_packets);
-    out[i].fin_packets = cpu_to_be64(rows[i].fin_packets);
-    out[i].unique_ports = cpu_to_be32(rows[i].unique_ports);
-    fw_nl_copy_addr(out[i].addr, rows[i].af, &rows[i].addr);
+    out[i].packets = cpu_to_be64(rr->packets);
+    out[i].bytes = cpu_to_be64(rr->bytes);
+    out[i].syn_packets = cpu_to_be64(rr->syn_packets);
+    out[i].udp_packets = cpu_to_be64(rr->udp_packets);
+    out[i].icmp_packets = cpu_to_be64(rr->icmp_packets);
+    out[i].ack_packets = cpu_to_be64(rr->ack_packets);
+    out[i].rst_packets = cpu_to_be64(rr->rst_packets);
+    out[i].fin_packets = cpu_to_be64(rr->fin_packets);
+    out[i].unique_ports = cpu_to_be32(rr->unique_ports);
+    fw_nl_copy_addr(out[i].addr, rr->af, &rr->addr);
   }
 
-  kfree(rows);
+  kvfree(rows);
 
   ret = netlink_unicast(fw_nl_sock, skb, portid, MSG_DONTWAIT);
   if (ret < 0)
@@ -901,10 +1182,12 @@ static void fw_nl_handle_whitelist(u32 portid, u16 type, u8 af, const void *addr
 /*
  * 探测内核记着的旧守护进程 portid 是否仍有一个存活的 socket。
  *
- * 判据：向该 portid 单播一条报文，取返回码。返回负值说明该 portid 已无 socket
- * （本机实测：`netlink_unicast(已死 portid) = -ECONNREFUSED`；对存活 socket 返回
- * 接收方缓冲区剩余字节数，为正）。这里把**任何**负值都当作「已死」——宁可早一步
- * 放行接管，也不要让崩溃后的注册盲窗继续存在。
+ * 判据：向该 portid 单播一条报文，取返回码。返回 -ECONNREFUSED 说明该 portid 已无
+ * socket（本机实测：`netlink_unicast(已死 portid) = -ECONNREFUSED`）；对存活 socket
+ * 返回接收方缓冲区剩余字节数（为正）。**只有 -ECONNREFUSED 算已死**：接收队列满的
+ * 存活 socket 会返回 -EAGAIN，把它当成已死会让一个只是暂时处理不过来的 daemon 被
+ * 顶掉，而它连一条撤销通知都收不到。其余错误（含内存紧张时的分配失败）一律按
+ * 「仍活着」处理，保持互斥语义。
  *
  * 为什么必须有它：daemon 崩溃（SIGKILL / OOM / panic）不会发出任何注销报文，
  * 内核与用户态都没有这种报文，于是「旧 daemon 是否还在」只能靠探活或等超时。
@@ -930,7 +1213,7 @@ static bool fw_nl_daemon_alive(void) {
   memset(nlmsg_data(nlh), 0, FW_NL_PROBE_PAYLOAD);
 
   rc = netlink_unicast(fw_nl_sock, skb, fw_nl_daemon_portid, MSG_DONTWAIT);
-  return rc >= 0;
+  return rc != -ECONNREFUSED;
 }
 
 static void fw_nl_recv_msg_body(struct sk_buff *skb) {
@@ -1029,17 +1312,24 @@ static void fw_nl_recv_msg_body(struct sk_buff *skb) {
       if (!registered_portid) {
         spin_unlock_irqrestore(&fw_nl_daemon_lock, flags);
         pr_warn_ratelimited("netlink: 无守护进程注册，丢弃类型 %u\n", type);
+        /*
+         * 回一条失败回执，而不是只留 pr_warn：下发方（例如模块重载后尚未续约的
+         * daemon）否则会把 sendto 成功读成「指令已执行」，面板与底账显示已封，
+         * 内核一个包也不丢。CmdResult 是契约里已有的「仅失败时推送」通道。
+         */
+        fw_nl_send_cmd_result(portid, type, -EPERM, FW_ADDR_FAMILY_INET, NULL);
         goto next;
       }
       if (portid != registered_portid) {
-        if (time_before(jiffies, fw_nl_daemon_activity + FW_NL_DAEMON_TIMEOUT)) {
-          spin_unlock_irqrestore(&fw_nl_daemon_lock, flags);
-          pr_warn_ratelimited("netlink: 拒绝未注册 portid=%u 的指令\n", portid);
-          goto next;
-        }
-        pr_info("netlink: 原守护进程 portid=%u 超时，portid=%u 接管\n",
-                registered_portid, portid);
-        fw_nl_daemon_portid = portid;
+        /*
+         * 租约只能通过 DAEMON_REGISTER 取得（那条路径会先探活旧持有者）。这里不做
+         * 「30 秒静默即接管」：静默不等于死亡，卡死的 daemon 同样静默；而免握手的
+         * 接管等于允许任何具备 CAP_NET_ADMIN 的进程顶替执行面。
+         */
+        spin_unlock_irqrestore(&fw_nl_daemon_lock, flags);
+        pr_warn_ratelimited("netlink: 拒绝未注册 portid=%u 的指令\n", portid);
+        fw_nl_send_cmd_result(portid, type, -EPERM, FW_ADDR_FAMILY_INET, NULL);
+        goto next;
       }
       fw_nl_daemon_activity = jiffies;
       spin_unlock_irqrestore(&fw_nl_daemon_lock, flags);
@@ -1111,7 +1401,7 @@ static void fw_nl_recv_msg_body(struct sk_buff *skb) {
         offset = be32_to_cpu(q->offset);
         limit = be32_to_cpu(q->limit);
       }
-      fw_nl_send_bans_page(portid, be32_to_cpu(h->seq), offset, limit, fw_ban_count());
+      fw_nl_send_bans_page(portid, be32_to_cpu(h->seq), offset, limit);
       break;
     }
 
@@ -1128,7 +1418,7 @@ static void fw_nl_recv_msg_body(struct sk_buff *skb) {
         offset = be32_to_cpu(q->offset);
         limit = be32_to_cpu(q->limit);
       }
-      fw_nl_send_whitelist_page(portid, be32_to_cpu(h->seq), offset, limit, fw_wl_count());
+      fw_nl_send_whitelist_page(portid, be32_to_cpu(h->seq), offset, limit);
       break;
     }
 
@@ -1141,7 +1431,7 @@ static void fw_nl_recv_msg_body(struct sk_buff *skb) {
         offset = be32_to_cpu(q->offset);
         limit = be32_to_cpu(q->limit);
       }
-      fw_nl_send_rates_page(portid, be32_to_cpu(h->seq), offset, limit, fw_rate_count());
+      fw_nl_send_rates_page(portid, be32_to_cpu(h->seq), offset, limit);
       break;
     }
 
@@ -1278,6 +1568,9 @@ int fw_netlink_init(void) {
 void fw_netlink_exit(void) {
   /* 先停接收并等回调退出，再释放 socket（init 失败路径也走这里） */
   fw_netlink_quiesce();
+
+  /* 分页会话是普通内核内存，与 socket 无关；init 失败路径同样要清 */
+  fw_nl_snap_reset();
 
   if (!fw_nl_sock)
     return;

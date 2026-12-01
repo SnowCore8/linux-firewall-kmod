@@ -52,6 +52,7 @@
 #include "fw_wl.h"
 #include "fw_stats.h"
 #include "fw_netlink.h"
+#include "fw_state.h"
 
 /*
  * 内核 API 兼容层：`timer_container_of()` 是 6.16 才引入的名字，此前的内核里同一
@@ -479,9 +480,41 @@ static int fw_ban_insert(u8 af, const void *addr, u8 prefix_len, u32 duration_se
 
   existing = fw_ban_find_locked(layer, af, addr, bkt);
   if (existing && !fw_ban_node_expired(existing)) {
-    /* 已在封禁中：不重复插入、不推送事件 */
+    /*
+     * 续期：对已在封禁中的地址再次下发时更新时长、起点与标签，并按新到期时刻
+     * 重新武装定时器。旧实现直接返回成功却不改任何状态，于是「延长封禁」与
+     * 「临时转永久」都静默失效（到期仍按首次时长），而调用方拿到 0 当作成功。
+     *
+     * 定时器操作在桶锁内完成（与 fw_ban_del 同一约定，不调 timer_delete_sync）：
+     * 续期为永久时只 timer_delete，正在跑的到期回调会在桶锁内重读 is_permanent
+     * 后返回；续期为临时时 mod_timer 覆盖旧截止点。标签在本临界区内改写，列表读侧
+     * 也持同一把桶锁拷贝字段，不会读到半截字符串。
+     */
+    u64 renewed_at = start_unix ? start_unix : (u64)ktime_get_real_seconds();
+
+    existing->duration_secs = duration_secs;
+    existing->banned_at = (unsigned long)renewed_at;
+    WRITE_ONCE(existing->is_permanent, duration_secs == 0);
+    if (duration_secs) {
+      existing->unban_jiffies = (unsigned long)(renewed_at + duration_secs);
+      mod_timer(&existing->expire_timer, fw_ban_timer_deadline((u64)existing->unban_jiffies));
+    } else {
+      timer_delete(&existing->expire_timer);
+    }
+    strscpy(existing->reason, reason ? reason : "", sizeof(existing->reason));
+    strscpy(existing->jail_name, jail ? jail : "", sizeof(existing->jail_name));
+    strscpy(reason_copy, existing->reason, sizeof(reason_copy));
+    strscpy(jail_copy, existing->jail_name, sizeof(jail_copy));
     spin_unlock_bh(&layer->locks[bkt]);
     kfree(n);
+
+    if (notify) {
+      fw_nl_send_lock();
+      if (fw_nl_sock_available())
+        fw_nl_send_ban_state_change(FW_BAN_ACTION_BAN, af, prefix_len, addr,
+                                    duration_secs, reason_copy, jail_copy);
+      fw_nl_send_unlock();
+    }
     return 0;
   }
 
@@ -565,6 +598,8 @@ static int fw_ban_insert(u8 af, const void *addr, u8 prefix_len, u32 duration_se
   if (is_new)
     *is_new = true;
   fw_stat_inc_bans();
+  /* 变更标记：周期落盘在下一拍把新条目写进状态文件（断电不丢） */
+  fw_state_mark_dirty();
 
   /*
    * 通知发送：字段已在上面的临界区内拷贝，解锁后发送不会碰到已释放节点。
@@ -639,6 +674,7 @@ int fw_ban_del(u8 af, const void *addr, u8 prefix_len, bool notify) {
   fw_ban_layer_release(t, prefix_len, 1); /* 摘链之后才清位图（文件头顺序要求） */
   call_rcu(&n->rcu, fw_ban_free_rcu);
   fw_stat_inc_unbans();
+  fw_state_mark_dirty();
 
   /*
    * 发送保护：持有 netlink 发送读锁，防止与 fw_netlink_exit() 的 socket 释放并发。
@@ -688,8 +724,10 @@ void fw_ban_del_matching(u8 af, const void *network, u8 prefix_len) {
       spin_unlock_bh(&layer->locks[bkt]);
 
       /* 位图维护在桶锁之外（本文件不允许两把 ban 锁嵌套持有） */
-      if (removed)
+      if (removed) {
         fw_ban_layer_release(t, L, removed);
+        fw_state_mark_dirty();
+      }
     }
   }
 }

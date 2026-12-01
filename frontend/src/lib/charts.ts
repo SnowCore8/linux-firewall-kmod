@@ -1,4 +1,4 @@
-import type { EChartsOption } from 'echarts-for-react'
+import type { EChartsCoreOption } from 'echarts/core'
 import type { ChartData } from '../api/types.ts'
 import type { ChartBase } from '../components/charts/BaseChart.tsx'
 
@@ -56,7 +56,7 @@ export function lineOption(
   base: ChartBase,
   data: ChartData,
   opts: { name?: string; color?: string; area?: boolean; smooth?: boolean; yName?: string } = {},
-): EChartsOption {
+): EChartsCoreOption {
   const color = opts.color ?? base.palette[0]
   return {
     grid: grid(),
@@ -98,7 +98,7 @@ export function barOption(
   base: ChartBase,
   data: ChartData,
   opts: { name?: string; color?: string; horizontal?: boolean; stack?: string } = {},
-): EChartsOption {
+): EChartsCoreOption {
   const color = opts.color ?? base.palette[1]
   const cat = {
     type: 'category' as const,
@@ -137,7 +137,7 @@ export function pieOption(
   base: ChartBase,
   items: { name: string; value: number }[],
   opts: { donut?: boolean; legend?: boolean } = {},
-): EChartsOption {
+): EChartsCoreOption {
   const donut = opts.donut ?? true
   return {
     tooltip: tooltip(base, { trigger: 'item' }),
@@ -164,7 +164,7 @@ export function gaugeOption(
   base: ChartBase,
   value: number,
   opts: { max?: number; color?: string; label?: string } = {},
-): EChartsOption {
+): EChartsCoreOption {
   const max = opts.max ?? 100
   const color = opts.color ?? base.palette[0]
   return {
@@ -203,7 +203,7 @@ export function gaugeOption(
 export function heatmapOption(
   base: ChartBase,
   opts: { xLabels: string[]; yLabels: string[]; points: [number, number, number][]; max?: number },
-): EChartsOption {
+): EChartsCoreOption {
   const max = opts.max ?? Math.max(1, ...opts.points.map((p) => p[2]))
   return {
     grid: grid({ top: 12, bottom: 40 }),
@@ -249,7 +249,7 @@ export function heatmapOption(
 export function radarOption(
   base: ChartBase,
   opts: { indicators: { name: string; max?: number }[]; values: number[]; name?: string },
-): EChartsOption {
+): EChartsCoreOption {
   return {
     tooltip: tooltip(base, { trigger: 'item' }),
     radar: {

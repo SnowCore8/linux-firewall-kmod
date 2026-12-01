@@ -54,16 +54,15 @@ func (h *APIHandlers) GetWhitelistRecommendations(w http.ResponseWriter, r *http
 	}
 	limit := parseLimit(r, 20, 100)
 
-	aggregates, err := h.db.AggregateBanHistoryBySubnet(24, 48)
+	aggregates, err := h.db.AggregateBanHistoryBySubnet(24, 48, minBans, 10000)
 	if err != nil {
 		h.server.logger.Error("查询封禁历史失败", "error", err)
 		WriteInternalError(w, "查询封禁历史失败")
 		return
 	}
 
-	// 阈值在**聚合之后**判定。聚合结果一行是一个网段（IPv4 /24、IPv6 /48），
-	// ban_history 一行是一个地址：先按单地址次数过滤会滤掉「单 IP 不达标、整段合计
-	// 达标」的网段，那种网段永远进不了推荐。
+	// 第二道筛子：地址级筛完再按网段合计判阈值（契约 WhitelistRecommendation 的
+	// 双筛语义）。只有「地址本身高频、且段内合计也过线」的网段才被推荐为误伤候选。
 	var recommendations []WhitelistRecommendation
 	for _, stats := range aggregates {
 		if stats.BanCount < minBans {

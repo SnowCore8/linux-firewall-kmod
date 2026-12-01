@@ -88,8 +88,10 @@ func validateCandidate(candidate string) (netip.Addr, bool) {
 
 // IsReserved 报告该地址是否属于「永不作为封禁对象」的保留段。
 //
-// 判据按地址族的字面形式走：v4 的 `0.0.0.0/8`、`127.0.0.0/8`、`224.0.0.0/4`、
-// `255.255.255.255`；v6 的 `::`、`::1`、`ff00::/8`、`fe80::/10`。
+// 判据按地址族的字面形式走：v4 的 `0.0.0.0/8`、`127.0.0.0/8`、`169.254.0.0/16`、
+// `224.0.0.0/4`、`255.255.255.255`；v6 的 `::`、`::1`、`ff00::/8`、`fe80::/10`。
+// 169.254/16 必须在这里拒绝：下发层的 bans.ValidateIPv4 本就拒收链路本地地址，放它
+// 过去只会让判定层累计失败、凑满阈值后在下发层被静默丢弃——封禁意图与底账永远对不上。
 // IPv4-mapped IPv6（`::ffff:x.x.x.x`）先 Unmap 再走 IPv4 判据，否则 `::ffff:127.0.0.1`
 // 这类环回地址会穿透过滤被当作可封禁对象。
 func IsReserved(addr netip.Addr) bool {
@@ -123,6 +125,8 @@ func isReservedV4(o [4]byte) bool {
 	case o[0] == 255 && o[1] == 255 && o[2] == 255 && o[3] == 255: // 广播
 		return true
 	case o[0] == 127: // 环回
+		return true
+	case o[0] == 169 && o[1] == 254: // 链路本地（含云 metadata）
 		return true
 	case o[0] >= 224 && o[0] <= 239: // 组播
 		return true

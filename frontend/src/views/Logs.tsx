@@ -24,7 +24,7 @@ import { EmptyState } from '../components/state/EmptyState.tsx'
 import { useAsync, type UseAsyncResult } from '../hooks/useAsync.ts'
 import { useRefreshSignal } from '../hooks/useRefreshSignal.ts'
 import { backoffSeconds, MAX_RECONNECT_ATTEMPTS } from '../hooks/useSse.ts'
-import { getLogs, getSseStatus, logsStreamUrl } from '../api/endpoints.ts'
+import { getConfig, getLogs, getSseStatus, logsStreamUrl } from '../api/endpoints.ts'
 import { formatClock } from '../lib/format.ts'
 import type { LogEntry, LogLevel, LogPageResponse } from '../api/types.ts'
 
@@ -163,6 +163,12 @@ export default function Logs() {
     return () => window.clearTimeout(t)
   }, [keywordInput])
 
+  // 配置里的 clear_logs_at 是「历史日志过滤起点」（ISO 时间戳，空值不过滤）。
+  // 设置页写入、随配置持久化；这里读出来作为 since 传给后端，而不是在前端截断，
+  // 因为分页的 total_lines 必须按同一过滤条件计算。
+  const configQuery = useAsync((signal) => getConfig(signal))
+  const logSince = configQuery.data?.clear_logs_at ?? null
+
   const historyQuery = useAsync<LogPageResponse>(
     (signal) =>
       getLogs(
@@ -171,6 +177,7 @@ export default function Logs() {
           page_size: pageSize,
           level: histLevel === 'all' ? null : histLevel,
           keyword: histKeyword || null,
+          since: logSince,
         },
         signal,
       ),
@@ -198,7 +205,7 @@ export default function Logs() {
     if (mode === 'history') historyQuery.refetch()
     // 仅在真正影响查询的输入变化时触发；refetch 身份稳定
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, pageSize, histLevel, histKeyword])
+  }, [page, pageSize, histLevel, histKeyword, logSince])
 
   useRefreshSignal(() => {
     if (mode === 'history') historyQuery.refetch()

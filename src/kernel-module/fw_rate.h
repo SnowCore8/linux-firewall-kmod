@@ -80,10 +80,10 @@ u32 fw_rate_fill_entries(u32 offset, u32 limit, struct fw_rate_row *rows);
 /*
  * 端口扫描者 / 服务探测者收集（fw_stats_read_analysis 组合，不单独对外）。
  * port_scanners / service_probes 最多各写满 port_max / probe_max 行；
- * *probe_count 回填服务探测者行数。
+ * *scan_count / *probe_count 回填两类条目各自实际写入的行数（不是累计检出数）。
  */
 void fw_rate_read_scanners(struct fw_scanner_row *port_scanners, u32 port_max,
                            struct fw_scanner_row *service_probes, u32 probe_max,
-                           u32 *probe_count);
+                           u32 *scan_count, u32 *probe_count);
 
 #endif /* FW_RATE_H */

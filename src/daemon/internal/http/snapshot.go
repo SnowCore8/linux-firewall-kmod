@@ -188,8 +188,9 @@ func (h *APIHandlers) IcmpTypes(w http.ResponseWriter, r *http.Request) {
 // PortScanners 返回疑似端口扫描者（GET /api/v2/stats/port-scanners）。
 func (h *APIHandlers) PortScanners(w http.ResponseWriter, r *http.Request) {
 	a := h.kernelSnapshot().Analysis
-	n := packedRows(a.PortScanCount, len(a.PortScanners))
-	scanners := h.scannerRows(a.PortScanners[:n])
+	// port_scan_count 是累计检出事件数，不能用作数组行数（其余槽位是 AF=0 空槽）。
+	// 行数由 scannerRows 按有效地址族数出。
+	scanners := h.scannerRows(a.PortScanners[:])
 	WriteSuccess(w, PortScanResponse{
 		Threshold: a.PortScanThreshold,
 		// total_detected 是内核的**累计检出事件计数**（fw_info.port_scan_detected，
@@ -350,10 +351,16 @@ func packedRows(count uint32, capacity int) int {
 }
 
 // scannerRows 把端口扫描者条目折成载荷；认不出的地址族同 ratesCurrent 一起跳过。
+//
+// AF=0 是内核未填充槽位的哨兵（数组按最大行数固定长），不是错误：静默跳过，
+// 只有非零且未知的地址族才告警。把 20 行里的空槽都当异常会让每次请求都刷警告。
 func (h *APIHandlers) scannerRows(items []contract.ScannerItem) []PortScannerEntry {
 	out := make([]PortScannerEntry, 0, len(items))
 	skipped := 0
 	for _, s := range items {
+		if s.AF == 0 {
+			continue
+		}
 		ip, err := s.Addr.IP(s.AF)
 		if err != nil {
 			skipped++
@@ -375,6 +382,9 @@ func (h *APIHandlers) probeRows(items []contract.ScannerItem) []ServiceProbeEntr
 	out := make([]ServiceProbeEntry, 0, len(items))
 	skipped := 0
 	for _, s := range items {
+		if s.AF == 0 {
+			continue
+		}
 		ip, err := s.Addr.IP(s.AF)
 		if err != nil {
 			skipped++

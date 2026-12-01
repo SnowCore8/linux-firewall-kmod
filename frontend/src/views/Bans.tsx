@@ -29,6 +29,7 @@ import { DrawerForm } from '../components/DrawerForm.tsx'
 import { StatCard } from '../components/StatCard.tsx'
 import { ErrorState } from '../components/state/ErrorState.tsx'
 import { LoadingState } from '../components/state/LoadingState.tsx'
+import { StaleNotice } from '../components/state/StaleNotice.tsx'
 import { useAsync } from '../hooks/useAsync.ts'
 import { useRefreshSignal } from '../hooks/useRefreshSignal.ts'
 import { useSseDomain, useSseState } from '../providers/SseProvider.tsx'
@@ -519,6 +520,12 @@ export default function Bans() {
         />
       </div>
 
+      <StaleNotice
+        visible={query.error != null && query.data != null}
+        onRetry={query.refetch}
+        description="最近一次刷新封禁列表失败，当前展示的是上一次成功获取的数据。"
+      />
+
       <DataTable<BanResponse>
         data={query.data ? query.data.items : null}
         isLoading={query.isLoading}
@@ -782,7 +789,7 @@ function BanDetailDrawer({ ip, onClose, onUnban }: BanDetailDrawerProps) {
               if (await onUnban(ip)) onClose()
             }}
           >
-            <Button danger disabled={!detail.data}>
+            <Button danger disabled={!detail.data || !detail.data.is_banned}>
               解封
             </Button>
           </Popconfirm>

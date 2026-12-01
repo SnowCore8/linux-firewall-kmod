@@ -8,20 +8,24 @@ import (
 )
 
 const (
-	typePointer   = 1
-	typeString    = 2
-	typeDouble    = 3
-	typeBytes     = 4
-	typeUint16    = 5
-	typeUint32    = 6
-	typeMap       = 7
-	typeInt32     = 8
-	typeUint64    = 9
-	typeArray     = 11
-	typeBool      = 14
-	typeFloat32   = 15
-	maxNesting    = 128
-	extendedShift = 7
+	typePointer = 1
+	typeString  = 2
+	typeDouble  = 3
+	typeBytes   = 4
+	typeUint16  = 5
+	typeUint32  = 6
+	typeMap     = 7
+	typeInt32   = 8
+	typeUint64  = 9
+	typeArray   = 11
+	typeBool    = 14
+	typeFloat32 = 15
+	maxNesting  = 128
+	// maxContainerEntries 是单个 map/array 的条目上限（mmdb 规范建议 65536）。
+	// 声明长度直接来自文件字节；没有上限时，一个被篡改的库可以用 4 字节长度
+	// 诱导出上千万元素的大分配。
+	maxContainerEntries = 65536
+	extendedShift       = 7
 )
 
 var (
@@ -174,6 +178,9 @@ func (d *decoder) decode() (any, error) {
 		if size > len(d.buf) {
 			return nil, errTruncated
 		}
+		if size > maxContainerEntries {
+			return nil, fmt.Errorf("geoip: map has %d entries (limit %d)", size, maxContainerEntries)
+		}
 		m := make(map[string]any, size)
 		d.depth++
 		defer func() { d.depth-- }()
@@ -196,6 +203,9 @@ func (d *decoder) decode() (any, error) {
 	case typeArray:
 		if size > len(d.buf) {
 			return nil, errTruncated
+		}
+		if size > maxContainerEntries {
+			return nil, fmt.Errorf("geoip: array has %d entries (limit %d)", size, maxContainerEntries)
 		}
 		arr := make([]any, 0, size)
 		d.depth++

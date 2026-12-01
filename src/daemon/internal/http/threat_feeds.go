@@ -64,6 +64,13 @@ func (h *APIHandlers) SyncThreatFeed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 关闭状态下不触发拉取：返回 50003 让面板区分「依赖未就绪」与「已在后台同步」，
+	// 而不是回 200 之后什么也不发生。
+	if !h.threatFeeds.Enabled() {
+		WriteCode(w, httpcontract.Code50003, "威胁情报已关闭")
+		return
+	}
+
 	// 防止并发同步：TryLock 失败说明已有一次同步在进行，直接返回。
 	if !h.threatFeedSync.TryLock() {
 		WriteCode(w, httpcontract.Code50003, "已有同步任务正在进行中")

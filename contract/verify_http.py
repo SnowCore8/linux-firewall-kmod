@@ -547,6 +547,10 @@ def go_tree_sources_by_file() -> dict:
     排除 `internal/httpcontract` 的理由与 [`go_tree_sources`] 相同：它是 gen.py 的
     产物而不是实现面，留着会让「注册点在哪个文件」「常量有没有值」这类断言把生成物
     自己当成证据。
+
+    返回值逐文件剥离注释：调用方核对的是「代码里有没有这个注册/写点/构造点」，而注释
+    完全可以逐字写出 `mux.HandleFunc(...)` 或 `Code: 40001`。不剥的话，一条被注释掉的
+    路由会被读成仍在注册（真机 404），校验器反而给出假通过。
     """
     out = {}
     for dirpath, dirnames, filenames in os.walk(DAEMON):
@@ -554,7 +558,7 @@ def go_tree_sources_by_file() -> dict:
         for f in sorted(filenames):
             if f.endswith(".go") and not _is_test_file(f):
                 p = os.path.join(dirpath, f)
-                out[os.path.relpath(p, ROOT)] = read(p)
+                out[os.path.relpath(p, ROOT)] = _strip_go_comments(read(p))
     return out
 
 
@@ -782,7 +786,7 @@ def check_auth_constants(contract: dict) -> list[str]:
     # 值只认手写的 daemon 源码：生成物里的 `AuthFailureThreshold = 10` 由契约自己
     # 产生，拿它核对契约是空转。它现在物理上就在 src/daemon 树内（Go 只认 module 内
     # 的包），故由扫描根显式排除，只允许 `_const_in_daemon` 按引用解引。
-    tree = go_tree_sources()
+    tree = go_tree_code()
     for key, candidates in AUTH_CONSTS.items():
         want = int(contract["auth"][key])
         found = None
@@ -832,7 +836,7 @@ def check_sse_limits(contract: dict) -> list[str]:
     problems: list[str] = []
     # 两条流各自的上限常量：按**常量名**取，不按「路径里含不含 events」猜文件。
     # Go 侧若把两条流接到同一个 broker 上限上，这里必然报缺失——那正是契约要拦的。
-    tree = go_tree_sources()
+    tree = go_tree_code()
     for r in contract["routes"]:
         if r["returns"] != "stream":
             continue
@@ -1029,7 +1033,7 @@ def check_codes(contract: dict) -> list[str]:
     淹没别的漂移。
     """
     problems: list[str] = []
-    tree = go_tree_sources()
+    tree = go_tree_code()
     missing: list[str] = []
     hit_total = 0
     for value, meta in sorted(contract["codes"].items(), key=lambda kv: int(kv[0])):
@@ -1956,7 +1960,7 @@ def check_defect_claims(contract: dict) -> list[str]:
                     f"today_bans 存在但是否按自然日窗口计算={day_window}",
                 )
         elif name == "HTTP_SERVICE_PROBE_NO_TOTAL":
-            tree = go_tree_sources()
+            tree = go_tree_code()
             if not ("ServiceProbe" in tree or "service-probes" in tree):
                 verdict(name, None, "Go 面还没有 service-probes 端点/载荷")
             else:
@@ -2009,6 +2013,19 @@ def _tool(override: str | None, name: str) -> str | None:
     return shutil.which(name)
 
 
+def _missing_tool(problems: list[str], what: str, detail: str) -> None:
+    """工具链缺失的统一处置。
+
+    默认跳过并说明；设了 CONTRACT_REQUIRE_TOOLS=1 则记为失败——质量门禁不能把
+    「没装工具」读成「生成物没问题」。CI 与发布路径应要求工具齐全。
+    """
+    if os.environ.get("CONTRACT_REQUIRE_TOOLS") == "1":
+        problems.append(f"{what} 未执行：{detail}（CONTRACT_REQUIRE_TOOLS=1）")
+        print(f"  失败  {what}（{detail}）")
+    else:
+        print(f"  跳过  {what}（{detail}）")
+
+
 def check_artifacts() -> list[str]:
     """确认 HTTP 生成物本身可用：Go 契约能编译、TS 契约能过类型检查。
 
@@ -2042,14 +2059,14 @@ def check_artifacts() -> list[str]:
             else:
                 print("  OK    http_contract.go go build")
     else:
-        print(f"  跳过  http_contract.go go build（未找到 go：{go!r}）")
+        _missing_tool(problems, "http_contract.go go build", f"未找到 go：{go!r}")
 
     ts_src = os.path.join(GEN_DIR, "http_contract.ts")
     tsc = os.environ.get("TSC") or os.path.join(ROOT, "frontend", "node_modules", ".bin", "tsc")
     node = _tool(os.environ.get("NODE"), "node")
     if os.path.isfile(tsc) and not node and not os.environ.get("TSC"):
         # tsc 是带 shebang 的 JS 包装：没有 node 就跑不起来，据实跳过。
-        print(f"  跳过  http_contract.ts tsc（仓库里有 tsc 但环境无 node 运行时）")
+        _missing_tool(problems, "http_contract.ts tsc --noEmit", "仓库里有 tsc 但环境无 node 运行时")
     elif os.path.isfile(tsc):
         argv = [tsc, "--noEmit", "--strict", "--skipLibCheck", "--target", "es2020",
                 "--lib", "es2020,dom", ts_src]
@@ -2066,7 +2083,7 @@ def check_artifacts() -> list[str]:
         else:
             print("  OK    http_contract.ts tsc --noEmit")
     else:
-        print(f"  跳过  http_contract.ts tsc（未找到 {tsc}）")
+        _missing_tool(problems, "http_contract.ts tsc --noEmit", f"未找到 {tsc}")
     print()
     return problems
 

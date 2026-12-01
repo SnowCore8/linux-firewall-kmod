@@ -149,27 +149,52 @@ struct fw_netdev_snapshot {
 };
 
 static int fw_netdev_snapshot_build(struct fw_netdev_snapshot *s) {
-  u32 n, i;
+  u32 n, cap, got, i;
 
   memset(s, 0, sizeof(*s));
 
   n = fw_netdev_collect(NULL, 0);
+  cap = n;
+  if (cap > FW_NETDEV_LOCAL_MAX)
+    cap = FW_NETDEV_LOCAL_MAX;
 
-  s->set = fw_local_set_alloc(fw_netdev_local_capacity(n));
-  if (!s->set)
-    return -ENOMEM;
+  if (!cap) {
+    /* 无活动地址：发布空表 */
+    s->set = fw_local_set_alloc(fw_netdev_local_capacity(0));
+    return s->set ? 0 : -ENOMEM;
+  }
 
-  if (!n)
-    return 0; /* 无活动地址：发布空表 */
+  /*
+   * 两遍之间可能有地址新增：第二遍返回 got == cap 时无法区分「恰好装满」与
+   * 「被截断」，而漏掉的本机地址会重新参与封禁判定（失败开放）。扩容重扫，
+   * 直到一遍装得下或达到容量硬上界（超过上界按既有约定只保留前
+   * FW_NETDEV_LOCAL_MAX 个）。
+   */
+  for (;;) {
+    s->rows = kcalloc(cap, sizeof(*s->rows), GFP_KERNEL);
+    if (!s->rows)
+      return -ENOMEM;
 
-  s->rows = kcalloc(n, sizeof(*s->rows), GFP_KERNEL);
-  if (!s->rows) {
-    fw_local_free_rcu(s->set);
-    s->set = NULL;
+    got = fw_netdev_collect(s->rows, cap);
+    if (got < cap || cap >= FW_NETDEV_LOCAL_MAX)
+      break;
+
+    kfree(s->rows);
+    s->rows = NULL;
+    cap *= 2;
+    if (cap > FW_NETDEV_LOCAL_MAX)
+      cap = FW_NETDEV_LOCAL_MAX;
+  }
+
+  s->n = got;
+  s->set = fw_local_set_alloc(fw_netdev_local_capacity(s->n));
+  if (!s->set) {
+    kfree(s->rows);
+    s->rows = NULL;
+    s->n = 0;
     return -ENOMEM;
   }
 
-  s->n = fw_netdev_collect(s->rows, n);
   for (i = 0; i < s->n; i++)
     fw_local_set_insert(s->set, s->rows[i].af, &s->rows[i].addr);
 

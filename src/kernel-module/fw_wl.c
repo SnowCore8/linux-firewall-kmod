@@ -25,6 +25,7 @@
 #include "fw_ban.h"
 #include "fw_local.h"
 #include "fw_stats.h"
+#include "fw_state.h"
 
 /* 入口参数归一：prefix_len 是否等于该地址族全长（即精确主机条目） */
 static inline bool fw_wl_is_full_prefix(u8 af, u8 prefix_len) {
@@ -212,6 +213,9 @@ int fw_wl_add(u8 af, const void *ip, u8 prefix_len, const char *device_name) {
 
   spin_unlock_bh(&fw_info.wl_lock);
 
+  /* 白名单也是状态文件的一部分：变更后由周期落盘在下一拍写入磁盘 */
+  fw_state_mark_dirty();
+
   return 0;
 }
 
@@ -248,6 +252,7 @@ int fw_wl_remove(u8 af, const void *ip, u8 prefix_len) {
 
   /* 白名单变更后，落在其覆盖范围内的封禁一并解除 */
   fw_ban_del_matching(af, ip, prefix_len);
+  fw_state_mark_dirty();
 
   return 0;
 }
@@ -273,6 +278,7 @@ int fw_wl_remove_quiet(u8 af, const void *ip, u8 prefix_len) {
   atomic_dec(&fw_info.wl_count);
   call_rcu(&e->rcu, fw_wl_free_rcu);
   spin_unlock_bh(&fw_info.wl_lock);
+  fw_state_mark_dirty();
 
   return 0;
 }

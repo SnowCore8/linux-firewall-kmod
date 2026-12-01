@@ -18,8 +18,14 @@ type SourceConfig struct {
 
 // Config 是威胁情报系统的完整配置。
 type Config struct {
-	// Enabled 是总开关，false 时整个情报系统不启动。
+	// Enabled 是总开关，false 时 NewFeedManager 返回 nil（整个情报系统不装配）。
 	Enabled bool `yaml:"enabled"`
+	// LiveEnabled 是运行期总开关的活取值（每轮刷新、每次命中查询调用）。
+	//
+	// 非 nil 时优先于构造期的 Enabled：PUT /config 关闭情报后，调度器不再拉取、
+	// 判定层不再命中缓存；重新打开后无需重启即可恢复。构造期 Enabled 仍必须是
+	// true，否则管理器根本不存在，运行期开关没有可作用的对象。
+	LiveEnabled func() bool `yaml:"-"`
 	// RefreshInterval 是自动刷新间隔，默认 24 小时。
 	RefreshInterval time.Duration `yaml:"refresh_interval"`
 	// HTTPTimeout 是单次拉取的 HTTP 超时，默认 30 秒。

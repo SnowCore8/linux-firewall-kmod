@@ -9,6 +9,14 @@ import "net/netip"
 // MaxTimestampsPerIP 是单个 IP 保留的时间戳上限（超出时 FIFO 移出最旧）。
 const MaxTimestampsPerIP = 100
 
+// MaxTrackedIPs 是单个 jail 失败窗口跟踪的 IP 数上限。
+//
+// 每 IP 最多 MaxTimestampsPerIP 个时间戳，没有全局条目上限时，大量不同来源的
+// 失败日志（分布式爆破、伪造源）能让窗口表无界增长；清理循环每 60 秒才跑一次，
+// 峰值内存取决于这 60 秒里出现过的唯一地址数。满额时随机淘汰一条——Go map 的
+// 迭代顺序天然随机，哪个地址被淘汰对攻击者不可控。
+const MaxTrackedIPs = 10_000
+
 // Verdict 是一次观测的结论。
 type Verdict struct {
 	// Recent 是窗口内（findtime 秒）的失败次数，已按 cap 截断。
@@ -40,7 +48,17 @@ func (w *FailureWindow) IsEmpty() bool { return len(w.entries) == 0 }
 // 给的 now 判定，避免以更靠后的事件时间为准提前丢弃仍在窗口内的旧时间戳。
 func (w *FailureWindow) Observe(ip netip.Addr, now int64, findtime, cap uint32) Verdict {
 	window := int64(findtime)
-	ts := w.entries[ip]
+	ts, tracked := w.entries[ip]
+
+	if !tracked && len(w.entries) >= MaxTrackedIPs {
+		// 随机挑一条淘汰（Go map 迭代顺序随机）：过期条目与活跃条目一视同仁，
+		// 避免在每一条新来源上做 O(n) 的全表过期扫描——周期清理由
+		// CleanupExpired 负责，这里只保证内存有界且新来源一定能被跟踪。
+		for victim := range w.entries {
+			delete(w.entries, victim)
+			break
+		}
+	}
 
 	// 与旧实现对齐：未满则直接追加；仅在满员时才 FIFO 淘汰并顺手过滤过期前缀。
 	if len(ts) >= MaxTimestampsPerIP {

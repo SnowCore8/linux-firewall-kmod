@@ -62,6 +62,8 @@ const (
 	dataCleanupInterval = 300 * time.Second
 	// pendingReaddRetry 是待重挂源的轮询上限：轮转后新文件出现即挂上，不必等 rescanInterval。
 	pendingReaddRetry = 1 * time.Second
+	// pendingReaddMaxFailures 是单个路径连续重挂失败的容忍次数（按 1 秒轮询约 5 秒）。
+	pendingReaddMaxFailures = 5
 	// overflowCatchupBatches 是单次溢出补读对每个源最多连读的批数。
 	//
 	// 溢出后不再有后续事件唤醒，只读一批会把超过 BatchReadMax 的积压留在文件里；但
@@ -309,6 +311,10 @@ type InboundExecutor struct {
 	timers *timers
 	// pendingReadd 是轮转后路径暂时不可见、等待重挂的源路径集合。
 	pendingReadd map[string]struct{}
+	// pendingReaddFails 记录每个待重挂路径的连续失败次数。路径长期不是普通文件
+	// （被换成符号链接/FIFO）时无限每秒重试只会刷日志并把轮询钉在 1 秒，超过上限
+	// 后放弃重试，交给周期重扫/配置变更再处理。
+	pendingReaddFails map[string]int
 	// mainDone 在 Run() 退出时关闭，Close() 据此等待主循环退出后再关闭 watcher，
 	// 避免与 poll() 中正在阻塞的 unix.Poll 产生 fd 竞态。
 	mainDone chan struct{}
@@ -335,27 +341,28 @@ func NewInboundExecutor(cfg *config.Config, signals *SignalSource, deps Deps) (*
 		facts = NoHistory{}
 	}
 	e := &InboundExecutor{
-		cfg:          cfg,
-		logger:       deps.Logger,
-		watcher:      watcher,
-		registry:     ingest.NewSourceRegistry(),
-		readers:      make(map[ingest.SourceID]*ingest.SourceReader),
-		pipeline:     NewPipeline(),
-		signals:      signals,
-		facts:        facts,
-		sink:         deps.Sink,
-		stats:        deps.Stats,
-		hooks:        deps.Hooks,
-		reloader:     deps.Reloader,
-		kernelConfig: deps.KernelConfig,
-		enabled:      deps.Enabled,
-		jailSnapshot: deps.JailSnapshot,
-		cmd:          deps.KernelCmd,
-		rejected:     make(map[string]time.Time),
-		rejectionTTL: dispatchRejectionCooldown,
-		pendingReadd: make(map[string]struct{}),
-		mainDone:     make(chan struct{}),
-		started:      make(chan struct{}),
+		cfg:               cfg,
+		logger:            deps.Logger,
+		watcher:           watcher,
+		registry:          ingest.NewSourceRegistry(),
+		readers:           make(map[ingest.SourceID]*ingest.SourceReader),
+		pipeline:          NewPipeline(),
+		signals:           signals,
+		facts:             facts,
+		sink:              deps.Sink,
+		stats:             deps.Stats,
+		hooks:             deps.Hooks,
+		reloader:          deps.Reloader,
+		kernelConfig:      deps.KernelConfig,
+		enabled:           deps.Enabled,
+		jailSnapshot:      deps.JailSnapshot,
+		cmd:               deps.KernelCmd,
+		rejected:          make(map[string]time.Time),
+		rejectionTTL:      dispatchRejectionCooldown,
+		pendingReadd:      make(map[string]struct{}),
+		pendingReaddFails: make(map[string]int),
+		mainDone:          make(chan struct{}),
+		started:           make(chan struct{}),
 	}
 	t, err := newTimers(time.Now())
 	if err != nil {
@@ -830,11 +837,11 @@ func (e *InboundExecutor) handleRotation(id ingest.SourceID, path string) {
 		// jail 外，其余 jail 直到下次周期重扫（60 秒）都收不到这个文件的新行。
 		// 也要在首轮读取之前登记齐全——新文件在挂 watch 前写入的内容按 owner 表分发。
 		if _, added := e.addSharedLogSource(jails, path, true); !added {
-			e.pendingReadd[ingest.CleanPath(path)] = struct{}{}
+			e.markPendingReadd(ingest.CleanPath(path))
 		}
 	} else {
 		e.debug("日志轮转后文件暂不可见，待重挂", "path", path)
-		e.pendingReadd[ingest.CleanPath(path)] = struct{}{}
+		e.markPendingReadd(ingest.CleanPath(path))
 	}
 }
 
@@ -850,7 +857,7 @@ func (e *InboundExecutor) rebindWatch(id ingest.SourceID, entry ingest.SourceEnt
 		// 由 retryPendingReadd 在路径重新可见时按当前 jail 归属挂回。
 		e.warn("轮转后重挂 watch 失败", "path", path, "error", err)
 		e.dropSource(id)
-		e.pendingReadd[ingest.CleanPath(path)] = struct{}{}
+		e.markPendingReadd(ingest.CleanPath(path))
 		return
 	}
 	if wd != entry.WD {
@@ -861,8 +868,31 @@ func (e *InboundExecutor) rebindWatch(id ingest.SourceID, entry ingest.SourceEnt
 	e.registry.Rebind(id, wd, inodeOfPath(path))
 }
 
+// markPendingReadd 登记一个待重挂路径（重置失败计数）。
+func (e *InboundExecutor) markPendingReadd(path string) {
+	e.pendingReadd[path] = struct{}{}
+	e.pendingReaddFails[path] = 0
+}
+
+// clearPendingReadd 移除待重挂路径及其失败计数。
+func (e *InboundExecutor) clearPendingReadd(path string) {
+	delete(e.pendingReadd, path)
+	delete(e.pendingReaddFails, path)
+}
+
+// noteReaddFailure 累加一次重挂失败；达到上限后放弃该路径并只告警一次。
+func (e *InboundExecutor) noteReaddFailure(path, reason string) {
+	e.pendingReaddFails[path]++
+	if e.pendingReaddFails[path] < pendingReaddMaxFailures {
+		return
+	}
+	e.clearPendingReadd(path)
+	e.warn("日志文件多次重挂失败，停止重试", "path", path, "reason", reason,
+		"attempts", pendingReaddMaxFailures)
+}
+
 // retryPendingReadd 重试「轮转后待重挂」的源：路径一出现就挂上（上限 1 秒），失败保持
-// 静默，避免路径长期不出现时按秒刷日志。
+// 静默；路径长期不是普通文件（符号链接/FIFO）或挂载反复失败时，达到上限后放弃。
 func (e *InboundExecutor) retryPendingReadd() {
 	if len(e.pendingReadd) == 0 {
 		return
@@ -873,21 +903,30 @@ func (e *InboundExecutor) retryPendingReadd() {
 	}
 	for _, path := range candidates {
 		if e.registry.ContainsPath(path) {
-			delete(e.pendingReadd, path)
+			e.clearPendingReadd(path)
 			continue
 		}
-		if _, err := os.Stat(path); err != nil {
+		info, err := os.Lstat(path)
+		if err != nil {
+			// 路径尚未重新出现：继续等，不消耗失败次数。
+			continue
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			// 不调用 addSharedLogSource，避免它每秒刷一条「跳过符号链接」告警。
+			e.noteReaddFailure(path, "路径不是普通文件")
 			continue
 		}
 		jails := e.jailsForPath(path)
 		if len(jails) == 0 {
 			// 配置里已不再监视该文件（或所有相关 jail 被禁用）：交给重扫摘除。
-			delete(e.pendingReadd, path)
+			e.clearPendingReadd(path)
 			continue
 		}
 		if _, added := e.addSharedLogSource(jails, path, true); added {
-			delete(e.pendingReadd, path)
+			e.clearPendingReadd(path)
 			e.info("轮转后的日志文件已重新挂载", "path", path)
+		} else {
+			e.noteReaddFailure(path, "挂载失败")
 		}
 	}
 }
@@ -943,7 +982,7 @@ func (e *InboundExecutor) reconcileWatches() {
 				_, fromStart := e.pendingReadd[clean]
 				e.readers[id] = e.newSourceReader(lsPath, fromStart)
 				if _, statErr := os.Stat(lsPath); statErr == nil {
-					delete(e.pendingReadd, clean)
+					e.clearPendingReadd(clean)
 				}
 				e.drainSource(id)
 			}
@@ -954,14 +993,14 @@ func (e *InboundExecutor) reconcileWatches() {
 		// 会以 OpenAtEnd 打开轮转后的新文件，整段写入被跳过。
 		_, fromStart := e.pendingReadd[clean]
 		if _, added := e.addSharedLogSource(logOwners[clean], lsPath, fromStart); added {
-			delete(e.pendingReadd, clean)
+			e.clearPendingReadd(clean)
 		}
 	}
 
 	// 已不再配置的路径不必再等。
 	for path := range e.pendingReadd {
 		if _, ok := keep[ingest.CleanPath(path)]; !ok {
-			delete(e.pendingReadd, path)
+			e.clearPendingReadd(path)
 		}
 	}
 }

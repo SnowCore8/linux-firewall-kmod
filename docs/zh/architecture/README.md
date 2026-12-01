@@ -61,7 +61,7 @@ graph TB
 | 单次 RCU 临界区 | 白名单、本机地址、封禁表、速率四张表在同一次读侧临界区内读完 | `fw_hook.c` 的 `fw_ban_check` |
 | 查找走哈希 | 封禁、白名单、速率都是哈希定位；精确封禁常态一次哈希即返回 | `fw_ban.c`、`fw_wl.c`、`fw_rate.c` |
 | 热路径不写共享行 | 统计与速率窗口原始计数落 per-CPU，跨 CPU 汇总只在滚动与读侧 flush | `fw_stats.c`、`fw_rate.c` |
-| 状态持久 | `fw_state_save()` / `fw_state_restore()` 落盘到 `state_file` | `fw_state.c`、`fw_main.c` |
+| 状态持久 | `fw_state_save()` / `fw_state_restore()` 落盘到 `state_file`；变更后按 `state_save_interval` 周期落盘，文件记绝对到期时刻 | `fw_state.c`、`fw_main.c` |
 | 误封防护 | 白名单与本机地址两道短路，都在封禁表之前 | `fw_hook.c` |
 | 接口冻结 | 线格式与文本协议由 `contract/*.fwidl` 冻结，实现不得偏离生成物 | `contract/` |
 

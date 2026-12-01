@@ -217,3 +217,37 @@ func TestUnconfiguredAuthPassesThrough(t *testing.T) {
 		t.Errorf("未配置认证时状态码 %d，期望 200（body=%s）", w.Code, w.Body.String())
 	}
 }
+
+// TestRequireAuthReadsLiveCredentials 钉住「凭据每请求读取」：注册后改密，下一次
+// 请求必须按新值判定，旧口令立即失效（SIGHUP 换凭据无需重启）。
+func TestRequireAuthReadsLiveCredentials(t *testing.T) {
+	s := &Server{mux: http.NewServeMux(), logger: discardLogger()}
+	user, pass := "alice", "old-secret"
+	api := NewAPIHandlers(APIConfig{
+		Server:      s,
+		Lockout:     NewAuthLockout(),
+		Username:    user,
+		Password:    pass,
+		Credentials: func() (string, string) { return user, pass },
+	})
+	handler := api.RequireAuth(api.ListBans)
+
+	do := func(u, p string) int {
+		req := httptest.NewRequest(http.MethodGet, "/api/v2/bans", nil)
+		req.Header.Set("Authorization", basic(u, p))
+		w := httptest.NewRecorder()
+		handler(w, req)
+		return w.Code
+	}
+
+	if got := do("alice", "old-secret"); got != http.StatusOK {
+		t.Fatalf("初始凭据得到 %d，期望 200", got)
+	}
+	user, pass = "bob", "new-secret"
+	if got := do("alice", "old-secret"); got != http.StatusUnauthorized {
+		t.Fatalf("改密后旧凭据得到 %d，期望 401（凭据被注册期拷贝了）", got)
+	}
+	if got := do("bob", "new-secret"); got != http.StatusOK {
+		t.Fatalf("改密后新凭据得到 %d，期望 200", got)
+	}
+}

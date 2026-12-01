@@ -21,7 +21,7 @@ type RiskVectorRow struct {
 // 返回 nil 表示该 IP 无记录（风险为 0）。
 func (db *DB) GetRiskVector(ip string) (*RiskVectorRow, error) {
 	var row RiskVectorRow
-	err := db.conn.QueryRow(
+	err := db.reader().QueryRow(
 		`SELECT ip, failure, ban, scan, bruteforce, ddos, geo, cluster, last_event_at, updated_at
 		 FROM ip_risk_vectors
 		 WHERE ip = ?`,
@@ -248,7 +248,7 @@ func (db *DB) GetAllRiskVectors(limit int) ([]RiskVectorRow, error) {
 	if limit <= 0 {
 		limit = defaultLimit
 	}
-	rows, err := db.conn.Query(
+	rows, err := db.reader().Query(
 		`SELECT ip, failure, ban, scan, bruteforce, ddos, geo, cluster, last_event_at, updated_at
 		 FROM ip_risk_vectors
 		 ORDER BY (failure + ban + scan + bruteforce + ddos + geo + cluster) DESC
@@ -292,7 +292,7 @@ func (db *DB) GetAllRiskVectors(limit int) ([]RiskVectorRow, error) {
 // 永远钉在页大小上。
 func (db *DB) CountRiskVectors() (int, error) {
 	var count int
-	if err := db.conn.QueryRow(`SELECT COUNT(*) FROM ip_risk_vectors`).Scan(&count); err != nil {
+	if err := db.reader().QueryRow(`SELECT COUNT(*) FROM ip_risk_vectors`).Scan(&count); err != nil {
 		return 0, fmt.Errorf("count risk_vectors: %w", err)
 	}
 	return count, nil
@@ -305,7 +305,7 @@ func (db *DB) GetHighRiskIPs(threshold float64, limit int) ([]RiskVectorRow, err
 	if limit <= 0 {
 		limit = 100
 	}
-	rows, err := db.conn.Query(
+	rows, err := db.reader().Query(
 		`SELECT ip, failure, ban, scan, bruteforce, ddos, geo, cluster, last_event_at, updated_at
 		 FROM ip_risk_vectors
 		 WHERE (failure + ban + scan + bruteforce + ddos + geo + cluster) >= ?

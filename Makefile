@@ -64,6 +64,10 @@ FRONTEND_STAMP   := $(BUILD_OBJ_DIR)/.frontend.stamp
 KERNEL_MODULE := $(KERNEL_BUILD_DIR)/firewall.ko
 # 契约生成物变更戳：参与 .ko 的普通前置比较，避免改 .fwidl 后继续用旧模块
 CONTRACT_STAMP := $(BUILD_DIR)/obj/.contract.stamp
+# 内核构建目标变更戳：内容为目标内核 release + KDIR。.ko 的最终路径不带版本号，
+# 不把「这次对着哪个内核编译」记进来，make kmod 后换 KVER/KDIR 会因 .ko 比源码新
+# 而静默复用上一个内核的 vermagic（跨机 insmod 才暴露为 Invalid module format）。
+KDIR_STAMP    := $(BUILD_DIR)/obj/.kdir.stamp
 DAEMON_BIN    := $(DAEMON_BUILD_DIR)/firewall-daemon
 
 # ============================================================================
@@ -110,6 +114,13 @@ check-deps-kmod:
 	@if ! command -v clang-format >/dev/null 2>&1; then \
 		echo "⚠ 警告: clang-format 未安装（格式检查将跳过）"; \
 		echo "   安装: sudo apt install clang-format"; \
+	fi
+	@# 检查 ccache（编译命令实际拼成 "$(CCACHE) gcc"；命令不存在时 kbuild 报错很难定位）。
+	@# 可用 make kernel-module CCACHE= 显式禁用。
+	@if [ -n "$(CCACHE)" ] && ! command -v $(word 1,$(CCACHE)) >/dev/null 2>&1; then \
+		echo "❌ 错误: CCACHE=$(CCACHE) 不可用"; \
+		echo "   安装: sudo apt install ccache，或显式禁用: make kernel-module CCACHE="; \
+		exit 1; \
 	fi
 	@echo "✓ 内核模块依赖检查通过"
 
@@ -177,6 +188,9 @@ contract-clean:
 	@echo "清理契约生成文件..."
 	@rm -rf contract/generated/*.h contract/generated/*.ts contract/generated/*.json
 	@rm -f src/daemon/internal/httpcontract/http_contract.go
+	@# 生成戳必须一起删：只删产物会让后续 make 认为契约仍是最新的，跳过重新生成，
+	@# 直接从「缺 generated/*.h」的编译错误开始。
+	@rm -f $(CONTRACT_STAMP)
 	@echo "✓ 契约生成文件已清理"
 
 # ============================================================================
@@ -241,8 +255,18 @@ $(CONTRACT_STAMP): $(wildcard contract/*.fwidl) contract/gen.py
 	@$(MAKE) contract
 	@touch $@
 
+# 只有内容真的变化时才 touch：make 用 mtime 判断 .ko 是否需要重编，而这里需要的是
+# 「编译目标换了吗」这种内容比较。FORCE 让比较每次都跑，cmp 成功则戳保持旧 mtime。
+.PHONY: FORCE
+FORCE:
+
+$(KDIR_STAMP): FORCE
+	@mkdir -p $(dir $@)
+	@printf '%s\n' '$(KERNEL_RELEASE)|$(KDIR)' | cmp -s - $@ 2>/dev/null || \
+		printf '%s\n' '$(KERNEL_RELEASE)|$(KDIR)' > $@
+
 $(KERNEL_MODULE): $(wildcard $(KERNEL_SRC_DIR)/*.c) $(wildcard $(KERNEL_SRC_DIR)/*.h) \
-	$(KERNEL_SRC_DIR)/Makefile $(CONTRACT_STAMP)
+	$(KERNEL_SRC_DIR)/Makefile $(CONTRACT_STAMP) $(KDIR_STAMP)
 	@if [ ! -d "$(KDIR)" ]; then \
 		echo ""; \
 		echo "======================================================="; \
@@ -281,8 +305,17 @@ $(KERNEL_MODULE): $(wildcard $(KERNEL_SRC_DIR)/*.c) $(wildcard $(KERNEL_SRC_DIR)
 # 守护进程 (Go，源码在 $(DAEMON_SRCS_DIR)，最终产物 $(DAEMON_BIN))。
 # 面板是 go:embed 的输入，必须位于 $(WEBUI_STATIC_DIR)；构建时临时拷入，退出即删，
 # 源码树里只留 embed 持有者 assets.go。
+#
+# $(DAEMON_BIN) 是文件目标而不是 phony 的 daemon 的副产物：test/install-daemon 依赖
+# 这个文件，必须有规则能从源码把它造出来；同时以全部 Go 源码为前置，改代码后
+# make test 才会重编，而不是拿旧二进制跑测试。
+DAEMON_GO_SRCS := $(DAEMON_SRCS_DIR)/go.mod $(DAEMON_SRCS_DIR)/go.sum \
+	$(shell find $(DAEMON_SRCS_DIR)/cmd $(DAEMON_SRCS_DIR)/internal -type f -name '*.go' 2>/dev/null)
+
 .PHONY: daemon
-daemon: $(FRONTEND_STAMP) | $(DAEMON_SRCS_DIR)/cmd/firewall-daemon/main.go
+daemon: $(DAEMON_BIN)
+
+$(DAEMON_BIN): $(FRONTEND_STAMP) $(DAEMON_GO_SRCS)
 	@echo "  GOC     building Go daemon from $(DAEMON_SRCS_DIR)"
 	@mkdir -p $(DAEMON_BUILD_DIR)
 	@# -o 必须给绝对路径：相对写法会把二进制写到 $(DAEMON_SRCS_DIR)/build/ 下。
@@ -310,19 +343,30 @@ FRONTEND_SRCS := $(PFX_FRONTEND)/package.json $(PFX_FRONTEND)/package-lock.json 
 	$(PFX_FRONTEND)/tsconfig.json $(PFX_FRONTEND)/vite.config.ts $(PFX_FRONTEND)/index.html \
 	$(shell find $(PFX_FRONTEND)/src $(PFX_FRONTEND)/public -type f 2>/dev/null)
 
-$(FRONTEND_STAMP): frontend-install $(FRONTEND_SRCS)
+# 依赖安装用文件戳而不是 phony 目标做前置：phony 永远「刚更新」，会让每个依赖
+# 前端的目标每次都重跑 npm ci（离线环境直接失败）。锁文件变化或戳被 clean 掉时
+# 才重新安装；需要强制重装走显式的 `make frontend-install`。
+FRONTEND_DEPS_STAMP := $(BUILD_OBJ_DIR)/.frontend-deps.stamp
+
+$(FRONTEND_DEPS_STAMP): $(PFX_FRONTEND)/package.json $(PFX_FRONTEND)/package-lock.json
+	@echo "  NPM     installing frontend dependencies"
+	@mkdir -p $(dir $@)
+	@cd $(PFX_FRONTEND) && npm ci --no-audit --no-fund
+	@touch $@
+
+$(FRONTEND_STAMP): $(FRONTEND_DEPS_STAMP) $(FRONTEND_SRCS)
 	@echo "  VITE    building frontend -> $(FRONTEND_OUT)"
 	@cd $(PFX_FRONTEND) && npm run build
 	@touch $@
 
-# 仅安装依赖（不产出构建物），CI 用 npm ci 保证可复现
+# 仅安装依赖（不产出构建物），需要强制重装时显式调用
 .PHONY: frontend-install
-frontend-install: $(PFX_FRONTEND)/package-lock.json
-	@echo "  NPM     installing frontend dependencies"
-	@cd $(PFX_FRONTEND) && npm ci --no-audit --no-fund
+frontend-install:
+	@rm -f $(FRONTEND_DEPS_STAMP)
+	@$(MAKE) $(FRONTEND_DEPS_STAMP)
 
 # 仅做类型检查（tsc --noEmit），不产出构建物
-frontend-typecheck: frontend-install
+frontend-typecheck: $(FRONTEND_DEPS_STAMP)
 	@cd frontend && npm run typecheck
 
 # ============================================================================
@@ -625,7 +669,7 @@ contract-check: contract-drift
 	@fail=0; \
 	for v in $(CONTRACT_CHECKS); do \
 		echo "--- contract/$$v.py ---"; \
-		GO=$(GOC) $(PYTHON) contract/$$v.py || fail=1; \
+		GO=$(GOC) CONTRACT_REQUIRE_TOOLS=1 $(PYTHON) contract/$$v.py || fail=1; \
 	done; \
 	if [ $$fail -ne 0 ]; then echo "ERROR: 契约校验失败"; exit 1; fi; \
 	echo "✓ 契约校验全部通过"
@@ -889,8 +933,12 @@ uninstall: _guard_local_install uninstall-stop uninstall-kernel uninstall-system
 
 uninstall-stop:
 	@echo "Stopping daemon..."
-	-systemctl stop firewall-daemon 2>/dev/null || true
-	-killall -9 firewall-daemon 2>/dev/null || true
+	@if [ -z "$(DESTDIR)" ]; then \
+		systemctl stop firewall-daemon 2>/dev/null || true; \
+		killall -9 firewall-daemon 2>/dev/null || true; \
+	else \
+		echo "  DESTDIR 暂存模式：跳过宿主守护进程"; \
+	fi
 	@echo "  ✓ Daemon stopped"
 
 uninstall-systemd:
@@ -907,12 +955,15 @@ uninstall-systemd:
 uninstall-files:
 	@echo "Removing binary and runtime files..."
 	@rm -f $(DESTDIR)$(SBINDIR)/firewall-daemon
-	@rm -f /run/firewall-daemon.pid
-	@rm -f /var/run/firewall-daemon.pid
-	@rm -rf /run/firewall
-	@rm -rf /var/run/firewall
-	@rm -f /tmp/firewall-*.log
-	@rm -f /tmp/firewall-*.tmp
+	@# 宿主运行时路径只在真机卸载时清理：DESTDIR 暂存/打包环境不能碰宿主 /run 与 /tmp。
+	@if [ -z "$(DESTDIR)" ]; then \
+		rm -f /run/firewall-daemon.pid; \
+		rm -f /var/run/firewall-daemon.pid; \
+		rm -rf /run/firewall; \
+		rm -rf /var/run/firewall; \
+		rm -f /tmp/firewall-*.log; \
+		rm -f /tmp/firewall-*.tmp; \
+	fi
 	@echo "  ✓ Daemon binary removed ($(SBINDIR)/firewall-daemon)"
 	@echo "  ✓ PID files removed (/run/, /var/run/)"
 	@echo "  ✓ Runtime directories removed (/run/firewall, /var/run/firewall)"
@@ -926,14 +977,18 @@ uninstall-config:
 uninstall-state:
 	@echo "Removing state and log files..."
 	@rm -rf $(DESTDIR)$(STATEDIR)/firewall
-	@rm -f /var/log/firewall.log
-	@rm -f /var/log/firewall.log.*
+	@if [ -z "$(DESTDIR)" ]; then \
+		rm -f /var/log/firewall.log; \
+		rm -f /var/log/firewall.log.*; \
+	fi
 	@echo "  ✓ State directory removed ($(STATEDIR)/firewall/)"
 	@echo "  ✓ Log files removed (/var/log/firewall.log*)"
 
 uninstall-kernel:
 	@echo "Safely removing kernel module..."
-	@if lsmod | grep -q "^firewall "; then \
+	@if [ -n "$(DESTDIR)" ]; then \
+		echo "  DESTDIR 暂存模式：跳过宿主模块卸载与 depmod"; \
+	elif lsmod | grep -q "^firewall "; then \
 		echo "  Module is loaded, checking usage..."; \
 		USED=$$(grep "^firewall " /proc/modules | awk '{print $$3}'); \
 		if [ "$$USED" != "0" ]; then \
@@ -965,11 +1020,13 @@ uninstall-modload:
 
 uninstall-verify:
 	@echo "Verifying uninstallation..."
-	@if lsmod | grep -q "^firewall "; then \
+	@if [ -z "$(DESTDIR)" ] && lsmod | grep -q "^firewall "; then \
 		echo "  WARNING: Kernel module is still loaded!"; \
 		echo "  Please run: sudo rmmod firewall"; \
-	else \
+	elif [ -z "$(DESTDIR)" ]; then \
 		echo "  ✓ Kernel module is not loaded"; \
+	else \
+		echo "  ✓ DESTDIR 暂存模式：跳过宿主模块状态检查"; \
 	fi
 	@if [ -f $(DESTDIR)/etc/modules-load.d/firewall.conf ]; then \
 		echo "  WARNING: Module autoload config still exists!"; \

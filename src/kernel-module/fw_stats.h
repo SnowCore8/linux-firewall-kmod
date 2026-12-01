@@ -3,7 +3,8 @@
  * fw_stats.h - per-CPU 统计与分析分布（fw_stats.c 的窄接口）
  *
  * 纪律：
- *   - 热路径 `fw_stat_*` 只写本 CPU 内存（无锁、无共享 cache line 写）。
+ *   - 热路径 `fw_stat_*` 只写本 CPU 内存（不取任何表锁；与 flush 共享的五项
+ *     使用 atomic64，避免 flush 的 IPI 把同一增量并入两次，见 fw_types.h）。
  *   - 任何读侧（procfs 的 stats/5 个分析条目、netlink STATS_QUERY/
  *     ANALYSIS_QUERY）必须先 `fw_stats_flush_all()`，否则读到的是陈旧值
  *     （旧实现正因为漏了这一步而产生 PROC_STATS_STALE_NO_FLUSH）。
@@ -23,14 +24,16 @@ void fw_stats_exit(void);
  * 热路径计数（只写本 CPU）
  * ------------------------------------------------------------------------ */
 
-/* 报文基础计数：接受/丢弃各一次，由 fw_hook.c 在判定结果处调用 */
+/* 报文基础计数：接受/丢弃各一次，由 fw_hook.c 在判定结果处调用。
+ * 用 atomic64 与 flush 的 atomic64_xchg 配对：普通 ++ 会被 flush 的 IPI 打断并
+ * 造成同一单位被并入两次（见 fw_types.h 的字段注释）。 */
 static inline void fw_stat_bump(struct fw_stats_pcpu *s, bool accepted, bool tcp_anomaly) {
   if (accepted)
-    s->packets_accepted++;
+    atomic64_inc(&s->packets_accepted);
   else
-    s->packets_dropped++;
+    atomic64_inc(&s->packets_dropped);
   if (tcp_anomaly)
-    s->tcp_anomaly_dropped++;
+    atomic64_inc(&s->tcp_anomaly_dropped);
 }
 
 /* 直方图与分析分布：每包一次，全部落本 CPU 槽位 */

@@ -70,15 +70,15 @@ sudo ./build/daemon/firewall-daemon -c config/default.yaml
 | 开机自动加载 | 由 `config/modules-load.d/firewall.conf` 提供，内容是一行 `firewall` |
 
 参数名与默认值以 `src/kernel-module/fw_main.c` 的 `module_param` 为准，
-共 10 个：
+共 11 个：
 
 ```
-fw_ban_time · state_file · fw_max_bans_per_second · fw_max_rate_entries
+fw_ban_time · state_file · state_save_interval · fw_max_bans_per_second · fw_max_rate_entries
 fw_max_ban_entries · fw_max_whitelist_entries · fw_max_local_ips
 fw_static_threshold · fw_dynamic_threshold · fw_ddos_detection
 ```
 
-0644 的四个可以在运行期写 sysfs 改：
+0644 的可以在运行期写 sysfs 改：
 
 ```bash
 echo 100000 | sudo tee /sys/module/firewall/parameters/fw_max_rate_entries
@@ -210,7 +210,9 @@ sudo rmmod firewall && sudo insmod build/kernel-module/firewall.ko
 
 第 2 条不是「彻底重置」：`fw_state_save()` 在卸载时把封禁与白名单写进
 `state_file`（默认 `/var/lib/firewall/state`），加载时 `fw_state_restore()`
-再读回来。要真正丢弃状态，得先停守护进程并删掉状态文件。
+再读回来。运行期有变更时也会按 `state_save_interval`（默认 60 秒）周期落盘，
+断电重启丢的只是最近一拍。文件记的是绝对到期时刻，恢复时按真实经过时间扣减。
+要真正丢弃状态，得先停守护进程并删掉状态文件。
 
 状态恢复是**失败即拒绝加载**：文件不存在（首次启动）按干净启动处理；文件存在却
 打不开（权限、`O_NOFOLLOW` 撞符号链接）、为空、超过容量上限、读取不完整或 CRC

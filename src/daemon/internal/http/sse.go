@@ -125,8 +125,9 @@ func (s *SSEStream) Acquire() (release func(), ok bool) {
 	token := make(chan struct{})
 	s.mu.Lock()
 	if len(s.live) >= s.max {
+		active := len(s.live)
 		s.mu.Unlock()
-		s.logger.Debug("SSE 连接被拒：已达上限", "stream", s.name, "active", len(s.live), "max", s.max)
+		s.logger.Debug("SSE 连接被拒：已达上限", "stream", s.name, "active", active, "max", s.max)
 		return nil, false
 	}
 	s.live[token] = struct{}{}
@@ -182,6 +183,10 @@ type SSEBroker struct {
 	// stopped 在 clientsMu 下读写：它让 run() 的扇出与 Stop() 的 close 互斥，
 	// 不然 select 会在「stopCh 已关闭」与「广播帧正好可读」之间任选一个。
 	stopped bool
+
+	// snapshotMu 保护 snapshot：组合根在 pump 装配完成后注入首帧快照提供者。
+	snapshotMu sync.RWMutex
+	snapshot   func() map[string]any
 }
 
 // NewSSEBroker 建事件流 broker。max/keepalive 由调用点从契约生成物取，
@@ -299,12 +304,39 @@ func (b *SSEBroker) Publish(eventType string, data any) {
 	}
 }
 
+// SetSnapshotProvider 注册首帧快照：新连接在 connected 之后立即收到四个域的当前
+// 载荷（事件名 -> 数据）。没有它，重连后要等下一次变更推送才能纠正本地旧值。
+func (b *SSEBroker) SetSnapshotProvider(f func() map[string]any) {
+	b.snapshotMu.Lock()
+	defer b.snapshotMu.Unlock()
+	b.snapshot = f
+}
+
+// snapshotFrames 取当前快照（未注入时返回 nil）。
+func (b *SSEBroker) snapshotFrames() map[string]any {
+	b.snapshotMu.RLock()
+	f := b.snapshot
+	b.snapshotMu.RUnlock()
+	if f == nil {
+		return nil
+	}
+	return f()
+}
+
 func (b *SSEBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	streamSSE(w, r, b.SSEStream, b.attach, b.detach, func(conn sseConnWriter) error {
-		return conn.writeFrame("connected", map[string]any{
+		if err := conn.writeFrame("connected", map[string]any{
 			"stream":          b.name,
 			"max_connections": b.Max(),
-		})
+		}); err != nil {
+			return err
+		}
+		for event, data := range b.snapshotFrames() {
+			if err := conn.writeFrame(event, data); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 

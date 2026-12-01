@@ -25,7 +25,7 @@ type BanHistory struct {
 func (db *DB) GetBanHistory(ip string) (*BanHistory, error) {
 	var h BanHistory
 	var isPermanent int
-	err := db.conn.QueryRow(
+	err := db.reader().QueryRow(
 		`SELECT ip, ban_count, last_banned_at, is_permanent, last_unbanned_at, created_at
 		 FROM ban_history
 		 WHERE ip = ?`,
@@ -52,7 +52,7 @@ func (db *DB) RecordBanHistory(ip string, isPermanent bool) (int, error) {
 	var count int
 	ctx, cancel := db.queryCtx()
 	defer cancel()
-	err := db.conn.QueryRowContext(ctx,
+	err := db.reader().QueryRowContext(ctx,
 		`INSERT INTO ban_history (ip, ban_count, last_banned_at, is_permanent, created_at)
 		 VALUES (?, 1, ?, ?, ?)
 		 ON CONFLICT(ip) DO UPDATE SET 
@@ -85,7 +85,7 @@ func (db *DB) RecordUnbanHistory(ip string) error {
 }
 
 func (db *DB) GetAllBanHistory() ([]BanHistory, error) {
-	rows, err := db.conn.Query(
+	rows, err := db.reader().Query(
 		`SELECT ip, ban_count, last_banned_at, is_permanent, last_unbanned_at, created_at
 		 FROM ban_history
 		 ORDER BY last_banned_at DESC`,
@@ -115,7 +115,7 @@ func (db *DB) GetFrequentBans(minCount int, limit int) ([]BanHistory, error) {
 	if limit <= 0 {
 		limit = 50
 	}
-	rows, err := db.conn.Query(
+	rows, err := db.reader().Query(
 		`SELECT ip, ban_count, last_banned_at, is_permanent, last_unbanned_at, created_at
 		 FROM ban_history
 		 WHERE ban_count >= ?
@@ -151,19 +151,31 @@ type BanSubnetAggregate struct {
 	UniqueIPs int
 }
 
-// AggregateBanHistoryBySubnet 把整张 ban_history 按给定前缀长度聚合成网段读数。
+// AggregateBanHistoryBySubnet 把 ban_history 聚合到网段。
 //
-// 聚合放在这一层，是因为阈值必须在**聚合之后**判定：ban_history 一行是一个地址，而读侧
-// 要回答的是「这个网段被反复封了多少次」。先按 ban_count 过滤再聚合，会把「单 IP 次数
-// 不达标、同一网段合计达标」的网段整段滤掉——那种网段永远进不了推荐。
+// minBans 是**地址级**筛选：ban_count 低于它的行根本不进入聚合。这是契约
+// WhitelistRecommendation 的第一道筛子——「20 台各被封 4 次」是攻击流量的形状，
+// 不该被推荐为误伤网段；只有地址本身高频（≥ minBans）才提供证据。调用方随后还会
+// 按网段合计再做第二道筛。
+//
+// maxRows 限制进入聚合的行数（契约：一次最多 10000 行），按 ban_count 降序保留
+// 证据最强的行，避免大表把内存和延迟拖垮。
 //
 // 只把每个网段的累计次数与唯一地址数留在内存里，不把整张表交给调用方：行数随唯一地址数
 // 增长，网段数远小于它。
-func (db *DB) AggregateBanHistoryBySubnet(v4PrefixLen, v6PrefixLen int) ([]BanSubnetAggregate, error) {
+func (db *DB) AggregateBanHistoryBySubnet(v4PrefixLen, v6PrefixLen, minBans, maxRows int) ([]BanSubnetAggregate, error) {
 	if v4PrefixLen < 0 || v4PrefixLen > 32 || v6PrefixLen < 0 || v6PrefixLen > 128 {
 		return nil, fmt.Errorf("invalid subnet prefix length: v4=%d v6=%d", v4PrefixLen, v6PrefixLen)
 	}
-	rows, err := db.conn.Query(`SELECT ip, ban_count FROM ban_history`)
+	if minBans < 0 {
+		minBans = 0
+	}
+	if maxRows <= 0 {
+		maxRows = 10000
+	}
+	rows, err := db.reader().Query(
+		`SELECT ip, ban_count FROM ban_history WHERE ban_count >= ? ORDER BY ban_count DESC, ip ASC LIMIT ?`,
+		minBans, maxRows)
 	if err != nil {
 		return nil, fmt.Errorf("query ban_history for subnet aggregation: %w", err)
 	}
@@ -225,7 +237,7 @@ func (db *DB) DeleteBanHistory(ip string) error {
 }
 
 func (db *DB) GetBanHistoryStats() (totalIPs int, totalBans int, permanentBans int, err error) {
-	err = db.conn.QueryRow(`
+	err = db.reader().QueryRow(`
 		SELECT 
 			COUNT(*) as total_ips,
 			COALESCE(SUM(ban_count), 0) as total_bans,

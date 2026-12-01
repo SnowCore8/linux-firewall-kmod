@@ -926,10 +926,10 @@ static int port_scanners_show(struct seq_file *m, void *v) {
   seq_printf(m, "%-20s %12s %12s\n", "IP", "Unique Ports", "Packets");
   seq_printf(m, "-------------------------\n");
 
-  if (!a->port_scan_count) {
+  if (!a->port_scan_rows) {
     seq_printf(m, "No port scanners detected\n");
   } else {
-    for (i = 0; i < a->port_scan_count && i < PORT_SCAN_MAX_RESULTS; i++) {
+    for (i = 0; i < a->port_scan_rows && i < PORT_SCAN_MAX_RESULTS; i++) {
       fw_addr_to_str(a->port_scanners[i].af, &a->port_scanners[i].addr, ip_str,
                      sizeof(ip_str));
       seq_printf(m, "%-20s %12d %12llu\n", ip_str, (int)a->port_scanners[i].metric,

@@ -144,6 +144,45 @@ func TestUpdateConfigAppliesPartialWebuiAndDeliversKernel(t *testing.T) {
 	}
 }
 
+// PUT 的协议速率上限与容量字段必须同时进 ddos/capacity 段与活配置：
+// 内核投影读 ddos，GET /stats 的容量回退读 capacity；只改 webui 会让面板与运行时分叉。
+func TestUpdateConfigRateLimitsReachDdosAndKernel(t *testing.T) {
+	s, path, live, rec := configAPIFixture(t, nil)
+
+	env, status := putConfig(t, s,
+		`{"max_syn_per_second":12345,"max_udp_per_second":23456,"max_ban_entries":7777}`)
+	if status != http.StatusOK || envelopeCode(t, env) != httpcontract.CodeOK {
+		t.Fatalf("PUT /config status=%d code=%d body=%s", status, envelopeCode(t, env), env["message"])
+	}
+
+	if live.Ddos.MaxSynPerSecond != 12345 || live.Ddos.MaxUDPPerSecond != 23456 {
+		t.Errorf("活配置 ddos 速率上限 = %d/%d，期望 12345/23456",
+			live.Ddos.MaxSynPerSecond, live.Ddos.MaxUDPPerSecond)
+	}
+	if live.Capacity.MaxBanEntries != 7777 {
+		t.Errorf("活配置 Capacity.MaxBanEntries = %d，期望 7777", live.Capacity.MaxBanEntries)
+	}
+
+	written, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("读取写入后的配置失败: %v", err)
+	}
+	text := string(written)
+	if !strings.Contains(text, "max_syn_per_second: 12345") {
+		t.Errorf("ddos 段没有收到 max_syn_per_second:\n%s", text)
+	}
+	if !strings.Contains(text, "max_ban_entries: 7777") {
+		t.Errorf("capacity 段没有收到 max_ban_entries:\n%s", text)
+	}
+
+	if len(rec.changes) != 1 {
+		t.Fatalf("下发记录 = %d 条，期望恰好一条", len(rec.changes))
+	}
+	if got := rec.changes[0].MaxSynPerSecond; got != 12345 {
+		t.Errorf("内核投影 MaxSynPerSecond = %d，期望 12345", got)
+	}
+}
+
 // TestUpdateConfigClearLogsAtPersistsAndReloads 定住 clear_logs_at 与其余 18 个字段走同一条
 // 落盘路径：它随 webui 段写入配置文件，因此热重载能原值读回——这正是前端 Settings/Logs 页
 // 「持久化该过滤起点」「重启后保留」所承诺的行为。

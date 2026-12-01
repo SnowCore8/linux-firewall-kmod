@@ -57,13 +57,16 @@
 
 ## 运行时形态
 
-组合根装配四条 goroutine，登记在同一个 `Supervisor` 上：
+组合根装配七条 goroutine，登记在同一个 `Supervisor` 上：
 
 | 名称 | 承担者 | 形态 |
 |------|--------|------|
 | `ingest` | `runtime.InboundExecutor.Run` | 一个 goroutine 顺序走「读字节 → 切行 → 规则判定 → 封禁下发」；段间无队列，因此不存在「满时丢弃」 |
 | `kernel-reactor` | `kernel.Reactor.Run` | 阻塞收包 + 路由 |
+| `protected-ports` | `cmd/firewall-daemon` 内联循环 | 启动即下发受保护端口位图，之后每 30 秒比对一次 |
 | `kernel-event-pump` | `kernel.EventPump.Run` | 消费事件流、周期采样与对账、按域发布 SSE |
+| `ban-ledger` | `banLedgerQueue.Run` | 底账写库：泵的确认回调只入队，写库与 `Facts` 更新在这里串行完成 |
+| `sse-periodic-push` | `runSSEPush` | 按 `webui.sse_push_interval` 逐拍强制推送四域快照 |
 | `http-server` | `http.Server.Start` | 网络 IO |
 
 信号层（`runtime.NewSignalSource`）不是 goroutine，它先把信号转成
@@ -77,8 +80,9 @@
 一次性广播停止信号会让上下游同时收尾，「上游已完全停止」就不成立了。
 登记的必要不变量是：netlink 停止后才能在途事件写库。
 
-生产顺序是 `ingest` 最先停，随后 `kernel-event-pump`、`http-server`、
-`kernel-reactor`；登记顺序即依赖顺序，下游先登记。
+生产顺序是 `ingest` 最先停，随后 `sse-periodic-push`、`kernel-event-pump`、
+`ban-ledger`、`http-server`、`protected-ports`、`kernel-reactor`；登记顺序即依赖顺序，
+下游先登记。底账队列因此登记在事件泵之前：泵停完才轮到它排空队列。
 之后延迟清理按 LIFO 释放依赖资源。`persist.DB.Close` 会把已入队的持久化落盘。
 
 ## 组合根的装配顺序
@@ -105,7 +109,7 @@
 | 16 | `runtime.NewJailEnabledSource` | HTTP API 与入站主链路共享启用状态 |
 | 17 | HTTP 段：`NewServer` → `NewEventsBroker` → `NewLogsStream` → `NewAPIHandlers` → `RegisterRoutes` → `RegisterStaticFiles` → `Spawn("http-server")` | 只在 `HTTPAddress` 非空时装配 |
 | 18 | `kernelCmd` 通道（容量 256） | 内核反向指令交给入站执行体落地 |
-| 19 | `kernel.NewEventPump` + `Spawn("kernel-event-pump")` | `NewEventChannel` 的事件流到这里才有消费者 |
+| 19 | `kernel.NewEventPump`；依次 `Spawn("ban-ledger")`、`Spawn("kernel-event-pump")`、`Spawn("sse-periodic-push")` | `NewEventChannel` 的事件流到这里才有消费者；底账先登记才能在泵停完后排空 |
 | 20 | `runtime.NewInboundExecutor` + `Spawn("ingest")` | 配置所有权此后归执行体 |
 | 21 | 主 goroutine 阻塞在 `stopCh`；`sup.Shutdown(5 * time.Second)` | 先逆序停执行体，再由延迟清理释放资源 |
 
@@ -208,6 +212,7 @@
 | SSE 与 REST 同形 | 域载荷由同一批纯函数派生，改一处字段只有一处可改 |
 | 慢消费者被断开 | 写侧只做「推进版本 + 覆盖式通知」，序列化与发送在各连接自己的 goroutine 里 |
 | 两条流各自计数 | `events` 与 `logs/stream` 各自上限、各自回 503、各自声明心跳；合用会让日志页开满连接时饿死事件流 |
+| 安静时段不冻住 | 事件路径只在变动时发帧；`sse-periodic-push` 按 `webui.sse_push_interval`（逐拍重读，改配置不需重启）强制发布四域当前载荷 |
 
 数值（连接上限、keepalive、事件集）以 `contract/http.fwidl` 与生成物
 `internal/httpcontract/http_contract.go` 为准，本文不复制。
@@ -274,7 +279,7 @@
 | 来源 | `-c` 单文件或 `-C` 目录；路径不存在直接启动失败 | `internal/config/args.go`、`main.go` 的 `loadConfig` |
 | 严格模式 | 未知 key 报错退出；`--no-strict` 才忽略 | `internal/config/parser.go` |
 | 后处理 | `jail.Finalize` 三步；正则编译失败只告警，该 jail 退化为关键字回退，进程不退 | `internal/jail/compile.go` |
-| 运行期回写 | Web UI 改的字段经 `internal/http/config_api.go` 回写原路径；目标是目录时写该目录下 `_` 前缀的自动管理文件 | `internal/config/loader.go` 的 `RuntimeOverridePrefix` |
+| 运行期回写 | `PUT /config` 只支持单文件模式：目录模式下回 40004（契约要求，不写任何文件）。jail 启停经 `PUT /api/v2/jails/{name}` 回写：单文件模式就地改写 `jails.<name>.enabled`，目录模式写 `_jail_enabled.yaml` | `internal/http/config_api.go`、`internal/http/jails_control.go`、`internal/config/persist.go` |
 | 覆盖文件合并 | 目录加载时**最后**合并，只承载运行期状态 | 同上 |
 | 热重载 | SIGHUP 或文件变化：重读 → 比较差异 → 重挂 watch、重编译正则、更新内核白名单；失败保留旧快照 | `internal/runtime/file_reloader.go` |
 | 重载不重置失败窗口 | 只换规则集与参数；否则一次 SIGHUP 就帮攻击者清零已积累的失败计数 | 同上 |
@@ -290,6 +295,10 @@
 ## 持久化
 
 `internal/persist` 用 SQLite 保存三类数据（建表语句见该包）：
+
+连接纪律是本包的唯一约定：写走单写连接（`MaxOpenConns(1)`），全部 `SELECT`
+走独立的只读连接池（`reader()`）。WAL 下读写不互斥，面板分析类全表查询不会占住
+写连接，判定主链路的信誉读与落盘也不必排在分析查询后面。
 
 | 表 | 内容 |
 |----|------|

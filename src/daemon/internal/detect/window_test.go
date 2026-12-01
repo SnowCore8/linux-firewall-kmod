@@ -128,3 +128,23 @@ func TestIterReportsLatestTimestamp(t *testing.T) {
 		t.Fatalf("最新时间戳=%d, want 200", seen[a])
 	}
 }
+
+// 窗口表的条目数必须有界：大量不同来源不能把它撑成无界内存。
+func TestFailureWindowCapsTrackedIPs(t *testing.T) {
+	w := NewFailureWindow()
+	at := func(i uint32) netip.Addr {
+		return netip.AddrFrom4([4]byte{11, byte(i >> 16), byte(i >> 8), byte(i)})
+	}
+	for i := uint32(0); i < MaxTrackedIPs+500; i++ {
+		w.Observe(at(i+1), 1_000, 600, 10)
+	}
+	if got := w.Len(); got > MaxTrackedIPs {
+		t.Fatalf("窗口跟踪 IP 数 = %d，超过上限 %d", got, MaxTrackedIPs)
+	}
+
+	// 新来源仍必须能被跟踪并参与判定，不能因为满额而被静默丢弃。
+	fresh := at(MaxTrackedIPs + 501)
+	if v := w.Observe(fresh, 1_001, 600, 1); !v.ReachedCap {
+		t.Fatal("满额后新 IP 的观测被丢弃：cap=1 时一次观测就应触发")
+	}
+}

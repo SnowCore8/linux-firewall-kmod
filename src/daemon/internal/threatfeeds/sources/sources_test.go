@@ -160,6 +160,44 @@ func TestFeodoSource_Parse(t *testing.T) {
 	}
 }
 
+// 线上 Feodo CSV 的字段带双引号且行尾是 CRLF：按逗号硬切会把引号留在 IP 里，
+// netip 解析全部失败，整源在 3 轮后被熔断。
+func TestFeodoSource_ParseQuotedCSV(t *testing.T) {
+	data := "\"first_seen\",\"ip_address\",\"port\"\r\n" +
+		"\"2026-11-01 00:00:00\",\"185.220.101.1\",\"443\"\r\n" +
+		"\"2026-11-02 00:00:00\",\"45.155.205.100\",\"8080\"\r\n"
+	entries, err := NewFeodoSource("", "botnet", 0.9).Parse([]byte(data))
+	if err != nil {
+		t.Fatalf("Parse() 错误 = %v", err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("Parse() 返回 %d 条，想要 2 条（引号未剥离会让全部条目解析失败）", len(entries))
+	}
+	if got := entries[0].IP.String(); got != "185.220.101.1/32" {
+		t.Fatalf("entries[0] = %s，想要 185.220.101.1/32", got)
+	}
+}
+
+// DShield block.txt 的第三列是前缀长度：只取第一列会把 /24 退化成 /32。
+func TestDShieldSource_ParsePrefixColumn(t *testing.T) {
+	data := "1.2.3.0\t1.2.3.255\t24\tattacker\n" +
+		"1.2.4.1\t1.2.4.1\t99\tbad-bits\n"
+	entries, err := NewDShieldSource("", "scanner", 0.7).Parse([]byte(data))
+	if err != nil {
+		t.Fatalf("Parse() 错误 = %v", err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("Parse() 返回 %d 条，想要 2 条", len(entries))
+	}
+	if got := entries[0].IP.String(); got != "1.2.3.0/24" {
+		t.Fatalf("entries[0] = %s，想要 1.2.3.0/24", got)
+	}
+	// 非法前缀长度退回单地址，不整行丢弃。
+	if got := entries[1].IP.String(); got != "1.2.4.1/32" {
+		t.Fatalf("entries[1] = %s，想要 1.2.4.1/32", got)
+	}
+}
+
 func TestSource_Name(t *testing.T) {
 	tests := []struct {
 		source interface{ Name() string }
@@ -234,7 +272,13 @@ func TestParseIPListPrefixLimits(t *testing.T) {
 	}{
 		{"0.0.0.0/0", false},
 		{"10.0.0.0/7", false},
-		{"10.0.0.0/8", true},
+		{"10.0.0.0/8", false}, // RFC1918：情报源不得直封内网
+		{"11.0.0.0/8", true},
+		{"192.168.0.0/16", false},
+		{"169.254.0.0/16", false},
+		{"127.0.0.0/8", false},
+		{"fc00::/16", false},
+		{"fe80::/16", false},
 		{"0.0.0.0/8", false},
 		{"::/0", false},
 		{"2001:db8::/15", false},

@@ -37,6 +37,10 @@ type FeedManager struct {
 	lastUpdate time.Time
 	stats      map[string]*SourceStats
 
+	// refreshMu 串行化整轮刷新：定时器与「立即同步」接口可能同时触发，
+	// 两轮并行会让同一源的统计（连续失败、熔断计时、条目数）互相覆盖。
+	refreshMu sync.Mutex
+
 	ctx    context.Context
 	cancel context.CancelFunc
 }
@@ -161,6 +165,11 @@ func (m *FeedManager) RefreshAll(ctx context.Context) error {
 	if len(m.sources) == 0 {
 		return nil
 	}
+	if !m.enabled() {
+		return nil
+	}
+	m.refreshMu.Lock()
+	defer m.refreshMu.Unlock()
 
 	// 派生子上下文：RefreshAll 返回时取消所有 worker 的 HTTP 请求，
 	// 避免调用方提前退出时 worker 因网络超时仍阻塞在 fetch 上导致 goroutine 泄漏。
@@ -307,13 +316,36 @@ func (m *FeedManager) updateSourceStats(result RefreshResult) {
 }
 
 // Lookup 查询 IP 是否在情报缓存中。
+// enabled 报告运行期总开关状态：LiveEnabled 优先，缺省回落到构造期 Enabled。
+func (m *FeedManager) enabled() bool {
+	if m.cfg.LiveEnabled != nil {
+		return m.cfg.LiveEnabled()
+	}
+	return m.cfg.Enabled
+}
+
+// Enabled 报告运行期总开关状态（供 HTTP 手动同步等同步路径使用）。
+func (m *FeedManager) Enabled() bool { return m.enabled() }
+
+// Lookup 查询 IP 是否命中情报缓存；总开关关闭时一律不命中。
+//
+// 缓存本身不清理（重新打开后无需重新拉取即可恢复），但判定层不能拿关闭期间的
+// 旧情报直封——开关的语义是「不查询、不命中」。
 func (m *FeedManager) Lookup(ip netip.Addr) (*FeedEntry, bool) {
+	if !m.enabled() {
+		return nil, false
+	}
 	return m.cache.Lookup(ip)
 }
 
 // StartScheduler 启动定时调度器。
 func (m *FeedManager) StartScheduler() {
 	m.scheduler.Start(m.ctx, func() {
+		if !m.enabled() {
+			// 关闭期间只做过期清理，不发任何网络请求。
+			m.cache.Cleanup()
+			return
+		}
 		if err := m.RefreshAll(m.ctx); err != nil {
 			slog.Warn("定时刷新情报失败", "error", err)
 		}

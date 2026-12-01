@@ -49,7 +49,15 @@ func DetectEgress(ctx context.Context, probeURL string) (netip.Addr, error) {
 		return netip.Addr{}, errors.New("geoip: probe URL has no host")
 	}
 
-	client := &http.Client{Timeout: egressTimeout}
+	// 不跟随重定向：探测端点被劫持时，302 到内网地址会把本机变成 SSRF 跳板
+	// （虽然返回值还要求是公网 IP，但请求本身已经打到了内网服务）。3xx 按确定性
+	// 失败处理，不重试。
+	client := &http.Client{
+		Timeout: egressTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	var lastErr error
 	for attempt := 0; attempt < egressAttempts; attempt++ {
 		if attempt > 0 {

@@ -235,7 +235,8 @@ ROLLBACK_SCRIPT
         echo "✅ 回滚完成"
         exit 1
     }
-    trap 'rollback' ERR INT TERM
+    # ERR trap 只在远端开始被改动之后再挂：本地/远端只读检查（产物存在性、uname、
+    # vermagic）失败时回滚会把一套原本健康的目标机部署拆掉，网络抖动就会造成事故。
 
     echo ""
     echo "[0/5] 检查本地构建产物..."
@@ -302,6 +303,7 @@ EOF
 
     echo ""
     echo "[4/5] 远端安装..."
+    trap 'rollback' ERR INT TERM
     ssh "${SSH_OPTS[@]}" "$REMOTE_USER@$REMOTE_HOST" sudo bash << 'REMOTE_SCRIPT'
 set -euo pipefail
 WORK_DIR=$(mktemp -d /tmp/firewall-deploy.XXXXX)
@@ -319,6 +321,12 @@ chown -R root:root /etc/firewall
 echo "  [4.4] 创建状态目录..."
 install -d -m 700 /var/lib/firewall
 chown root:root /var/lib/firewall
+# ProtectSystem=strict 下 ReadWritePaths 的每一项在单元启动时必须已存在，否则
+# systemd 以 226/NAMESPACE 失败在 ExecStart 之前（与 deb 包 postinst 同口径）。
+if [ ! -e /var/log/firewall.log ]; then
+    install -m 0640 -o root -g adm /dev/null /var/log/firewall.log 2>/dev/null \
+        || install -m 0640 /dev/null /var/log/firewall.log
+fi
 echo "  [4.5] 安装 systemd 单元..."
 install -D -m 644 root/firewall-daemon.service /etc/systemd/system/firewall-daemon.service
 if [ -f modules-load/firewall.conf ]; then

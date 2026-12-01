@@ -12,14 +12,14 @@ func TestFeedCache_Merge(t *testing.T) {
 
 	entries := []FeedEntry{
 		{
-			IP:         netip.MustParsePrefix("192.168.1.1/32"),
+			IP:         netip.MustParsePrefix("198.51.100.1/32"),
 			Source:     "test",
 			Category:   "abuse",
 			Confidence: 0.8,
 			ExpiresAt:  time.Now().Add(24 * time.Hour),
 		},
 		{
-			IP:         netip.MustParsePrefix("10.0.0.0/8"),
+			IP:         netip.MustParsePrefix("11.0.0.0/8"),
 			Source:     "test",
 			Category:   "scanner",
 			Confidence: 0.7,
@@ -47,7 +47,7 @@ func TestFeedCache_Lookup_Exact(t *testing.T) {
 
 	entries := []FeedEntry{
 		{
-			IP:         netip.MustParsePrefix("192.168.1.1/32"),
+			IP:         netip.MustParsePrefix("198.51.100.1/32"),
 			Source:     "test",
 			Category:   "abuse",
 			Confidence: 0.8,
@@ -57,7 +57,7 @@ func TestFeedCache_Lookup_Exact(t *testing.T) {
 	cache.Merge(entries)
 
 	// 精确匹配
-	ip := netip.MustParseAddr("192.168.1.1")
+	ip := netip.MustParseAddr("198.51.100.1")
 	entry, ok := cache.Lookup(ip)
 	if !ok {
 		t.Error("Lookup() 未命中")
@@ -67,7 +67,7 @@ func TestFeedCache_Lookup_Exact(t *testing.T) {
 	}
 
 	// 未命中
-	ip2 := netip.MustParseAddr("192.168.1.2")
+	ip2 := netip.MustParseAddr("198.51.100.2")
 	_, ok = cache.Lookup(ip2)
 	if ok {
 		t.Error("Lookup() 不应命中")
@@ -79,7 +79,7 @@ func TestFeedCache_Lookup_CIDR(t *testing.T) {
 
 	entries := []FeedEntry{
 		{
-			IP:         netip.MustParsePrefix("192.168.1.0/24"),
+			IP:         netip.MustParsePrefix("198.51.100.0/24"),
 			Source:     "test",
 			Category:   "abuse",
 			Confidence: 0.8,
@@ -89,7 +89,7 @@ func TestFeedCache_Lookup_CIDR(t *testing.T) {
 	cache.Merge(entries)
 
 	// CIDR 匹配
-	ip := netip.MustParseAddr("192.168.1.100")
+	ip := netip.MustParseAddr("198.51.100.100")
 	entry, ok := cache.Lookup(ip)
 	if !ok {
 		t.Error("Lookup() 未命中 CIDR")
@@ -99,7 +99,7 @@ func TestFeedCache_Lookup_CIDR(t *testing.T) {
 	}
 
 	// CIDR 外
-	ip2 := netip.MustParseAddr("192.168.2.1")
+	ip2 := netip.MustParseAddr("203.0.113.1")
 	_, ok = cache.Lookup(ip2)
 	if ok {
 		t.Error("Lookup() 不应命中 CIDR 外地址")
@@ -112,14 +112,14 @@ func TestFeedCache_Lookup_ExactUsesExactIndex(t *testing.T) {
 	cache := NewFeedCache()
 	entries := []FeedEntry{
 		{
-			IP:         netip.MustParsePrefix("192.168.1.1/32"),
+			IP:         netip.MustParsePrefix("198.51.100.1/32"),
 			Source:     "exact",
 			Category:   "abuse",
 			Confidence: 0.8,
 			ExpiresAt:  time.Now().Add(24 * time.Hour),
 		},
 		{
-			IP:         netip.MustParsePrefix("10.0.0.0/8"),
+			IP:         netip.MustParsePrefix("11.0.0.0/8"),
 			Source:     "cidr",
 			Category:   "abuse",
 			Confidence: 0.8,
@@ -128,10 +128,10 @@ func TestFeedCache_Lookup_ExactUsesExactIndex(t *testing.T) {
 	}
 	cache.Merge(entries)
 
-	if _, ok := cache.Lookup(netip.MustParseAddr("192.168.1.1")); !ok {
+	if _, ok := cache.Lookup(netip.MustParseAddr("198.51.100.1")); !ok {
 		t.Fatal("精确条目应命中")
 	}
-	if _, ok := cache.Lookup(netip.MustParseAddr("10.1.2.3")); !ok {
+	if _, ok := cache.Lookup(netip.MustParseAddr("11.1.2.3")); !ok {
 		t.Fatal("网段条目应命中")
 	}
 
@@ -225,7 +225,7 @@ func TestFeedCache_Expired(t *testing.T) {
 
 	entries := []FeedEntry{
 		{
-			IP:         netip.MustParsePrefix("192.168.1.1/32"),
+			IP:         netip.MustParsePrefix("198.51.100.1/32"),
 			Source:     "test",
 			Category:   "abuse",
 			Confidence: 0.8,
@@ -235,7 +235,7 @@ func TestFeedCache_Expired(t *testing.T) {
 	cache.Merge(entries)
 
 	// 过期条目不应命中
-	ip := netip.MustParseAddr("192.168.1.1")
+	ip := netip.MustParseAddr("198.51.100.1")
 	_, ok := cache.Lookup(ip)
 	if ok {
 		t.Error("Lookup() 不应命中过期条目")
@@ -248,7 +248,7 @@ func TestFeedCache_Merge_Overwrite(t *testing.T) {
 	// 第一次合并
 	entries1 := []FeedEntry{
 		{
-			IP:         netip.MustParsePrefix("192.168.1.1/32"),
+			IP:         netip.MustParsePrefix("198.51.100.1/32"),
 			Source:     "old",
 			Category:   "abuse",
 			Confidence: 0.5,
@@ -260,7 +260,7 @@ func TestFeedCache_Merge_Overwrite(t *testing.T) {
 	// 第二次合并（覆盖）
 	entries2 := []FeedEntry{
 		{
-			IP:         netip.MustParsePrefix("192.168.1.1/32"),
+			IP:         netip.MustParsePrefix("198.51.100.1/32"),
 			Source:     "new",
 			Category:   "scanner",
 			Confidence: 0.9,
@@ -270,7 +270,7 @@ func TestFeedCache_Merge_Overwrite(t *testing.T) {
 	cache.Merge(entries2)
 
 	// 验证新数据覆盖旧数据
-	ip := netip.MustParseAddr("192.168.1.1")
+	ip := netip.MustParseAddr("198.51.100.1")
 	entry, ok := cache.Lookup(ip)
 	if !ok {
 		t.Fatal("Lookup() 未命中")
@@ -365,7 +365,7 @@ func TestFeedCache_Clear(t *testing.T) {
 
 	entries := []FeedEntry{
 		{
-			IP:         netip.MustParsePrefix("192.168.1.1/32"),
+			IP:         netip.MustParsePrefix("198.51.100.1/32"),
 			Source:     "test",
 			Category:   "abuse",
 			Confidence: 0.8,
@@ -386,14 +386,14 @@ func TestFeedCache_Cleanup(t *testing.T) {
 
 	entries := []FeedEntry{
 		{
-			IP:         netip.MustParsePrefix("192.168.1.1/32"),
+			IP:         netip.MustParsePrefix("198.51.100.1/32"),
 			Source:     "test",
 			Category:   "abuse",
 			Confidence: 0.8,
 			ExpiresAt:  time.Now().Add(-1 * time.Hour), // 已过期
 		},
 		{
-			IP:         netip.MustParsePrefix("192.168.1.2/32"),
+			IP:         netip.MustParsePrefix("198.51.100.2/32"),
 			Source:     "test",
 			Category:   "abuse",
 			Confidence: 0.8,
@@ -420,7 +420,7 @@ func TestFeedCache_Concurrent(t *testing.T) {
 			defer wg.Done()
 			entries := []FeedEntry{
 				{
-					IP:         netip.MustParsePrefix("192.168.1.1/32"),
+					IP:         netip.MustParsePrefix("198.51.100.1/32"),
 					Source:     "test",
 					Category:   "abuse",
 					Confidence: 0.8,
@@ -436,7 +436,7 @@ func TestFeedCache_Concurrent(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			ip := netip.MustParseAddr("192.168.1.1")
+			ip := netip.MustParseAddr("198.51.100.1")
 			cache.Lookup(ip)
 		}()
 	}
@@ -453,7 +453,7 @@ func BenchmarkFeedCache_Lookup_Exact(b *testing.B) {
 	cache := NewFeedCache()
 	entries := []FeedEntry{
 		{
-			IP:         netip.MustParsePrefix("192.168.1.1/32"),
+			IP:         netip.MustParsePrefix("198.51.100.1/32"),
 			Source:     "test",
 			Category:   "abuse",
 			Confidence: 0.8,
@@ -462,7 +462,7 @@ func BenchmarkFeedCache_Lookup_Exact(b *testing.B) {
 	}
 	cache.Merge(entries)
 
-	ip := netip.MustParseAddr("192.168.1.1")
+	ip := netip.MustParseAddr("198.51.100.1")
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		cache.Lookup(ip)
@@ -475,7 +475,7 @@ func BenchmarkFeedCache_Lookup_CIDR(b *testing.B) {
 	entries := make([]FeedEntry, 1000)
 	for i := 0; i < 1000; i++ {
 		entries[i] = FeedEntry{
-			IP:         netip.MustParsePrefix("10.0.0.0/8"),
+			IP:         netip.MustParsePrefix("11.0.0.0/8"),
 			Source:     "test",
 			Category:   "abuse",
 			Confidence: 0.8,
@@ -484,7 +484,7 @@ func BenchmarkFeedCache_Lookup_CIDR(b *testing.B) {
 	}
 	cache.Merge(entries)
 
-	ip := netip.MustParseAddr("10.1.2.3")
+	ip := netip.MustParseAddr("11.1.2.3")
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		cache.Lookup(ip)

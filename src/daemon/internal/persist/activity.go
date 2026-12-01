@@ -30,7 +30,7 @@ type BanActivity struct {
 // 条数由保留期兜住（CleanupExpired 按 retention_days 删旧行），所以趋势查询的成本上界是
 // 「保留期内的封禁总数」，不随运行时长无限增长。
 func (db *DB) GetBanActivitySince(since time.Time) ([]BanActivity, error) {
-	rows, err := db.conn.Query(
+	rows, err := db.reader().Query(
 		`SELECT banned_at, jail_name, is_permanent
 		 FROM ban_events
 		 WHERE banned_at >= ?
@@ -64,7 +64,7 @@ func (db *DB) GetBanActivitySince(since time.Time) ([]BanActivity, error) {
 // 大于总数）。today_bans 与 recent_bans 都用它，窗口由调用方算。
 func (db *DB) CountBanEventsBetween(start, end time.Time) (uint64, error) {
 	var count uint64
-	err := db.conn.QueryRow(
+	err := db.reader().QueryRow(
 		`SELECT COUNT(*) FROM ban_events WHERE banned_at >= ? AND banned_at < ?`,
 		start.Unix(), end.Unix(),
 	).Scan(&count)

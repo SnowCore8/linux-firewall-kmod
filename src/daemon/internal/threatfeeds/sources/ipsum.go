@@ -70,6 +70,39 @@ const (
 	minIPv6PrefixBits = 16
 )
 
+// nonGlobalPrefixes 是「不可能出现在公网情报源里」的保留网段。
+//
+// 聚合型源（FireHOL Level 1、IPsum）确实会带 RFC1918、回环、链路本地等噪声；这些
+// 前缀一旦进入缓存，受监视日志里的内网来源（LAN SSH、反代）会被当作已知恶意源直封，
+// 而本地决定的内网 +3 阈值与失败窗口全部被绕过。文档/基准段（192.0.2.0/24 等）不在
+// 拒绝之列：它们不可能承载真实流量，封了也无副作用。
+var nonGlobalPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),      // 本网络
+	netip.MustParsePrefix("10.0.0.0/8"),     // RFC1918
+	netip.MustParsePrefix("100.64.0.0/10"),  // 运营商级 NAT
+	netip.MustParsePrefix("127.0.0.0/8"),    // 环回
+	netip.MustParsePrefix("169.254.0.0/16"), // 链路本地（含云 metadata）
+	netip.MustParsePrefix("172.16.0.0/12"),  // RFC1918
+	netip.MustParsePrefix("192.168.0.0/16"), // RFC1918
+	netip.MustParsePrefix("224.0.0.0/4"),    // 组播
+	netip.MustParsePrefix("240.0.0.0/4"),    // 保留（含有限广播）
+	netip.MustParsePrefix("::/128"),         // 未指定
+	netip.MustParsePrefix("::1/128"),        // 环回
+	netip.MustParsePrefix("fc00::/7"),       // 唯一本地
+	netip.MustParsePrefix("fe80::/10"),      // 链路本地
+	netip.MustParsePrefix("ff00::/8"),       // 组播
+}
+
+// overlapsNonGlobal 报告前缀是否与任一保留网段重叠（同族比较，跨族返回 false）。
+func overlapsNonGlobal(prefix netip.Prefix) bool {
+	for _, reserved := range nonGlobalPrefixes {
+		if prefix.Overlaps(reserved) {
+			return true
+		}
+	}
+	return false
+}
+
 // normalizePrefix 把 IPv4-mapped IPv6 前缀归一成 IPv4 前缀。
 //
 // 归一必须发生在长度与未指定判断之前：`::ffff:0.0.0.0/96` 的地址本身不是
@@ -117,9 +150,9 @@ func isUsablePrefix(prefix netip.Prefix) bool {
 		return false
 	}
 	if prefix.Addr().Is4() {
-		return prefix.Bits() >= minIPv4PrefixBits
+		return prefix.Bits() >= minIPv4PrefixBits && !overlapsNonGlobal(prefix)
 	}
-	return prefix.Bits() >= minIPv6PrefixBits
+	return prefix.Bits() >= minIPv6PrefixBits && !overlapsNonGlobal(prefix)
 }
 
 // parseFeedEntry 把一行文本解析为情报条目，是所有源适配器共用的唯一入口。

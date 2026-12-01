@@ -68,6 +68,11 @@ unsigned int fw_ban_time = DEFAULT_BAN_TIME;
  * 直接读该全局），故用 module_param_named 把两者对上。
  */
 char *fw_state_file = "/var/lib/firewall/state";
+/*
+ * 有变更时的周期落盘间隔（秒）：断电/非正常重启不会再丢「未卸载期间」的封禁。
+ * 0 表示不做周期保存，只在卸载时写一次。
+ */
+unsigned int fw_state_save_interval = 60;
 unsigned int fw_max_bans_per_second = 200;
 unsigned int fw_max_rate_entries = 65536; /* 文档化范围 1024-262144 */
 unsigned int fw_max_ban_entries = 65535;
@@ -82,6 +87,9 @@ MODULE_PARM_DESC(fw_ban_time, "封禁持续时间（秒）（默认 600）");
 module_param_named(state_file, fw_state_file, charp, 0444);
 MODULE_PARM_DESC(state_file, "用于保存/恢复封禁和白名单条目的状态文件路径（默认 "
                              "/var/lib/firewall/state）");
+module_param_named(state_save_interval, fw_state_save_interval, uint, 0644);
+MODULE_PARM_DESC(state_save_interval,
+                 "有变更时状态快照的周期落盘间隔（秒，默认 60；0 = 只在卸载时保存）");
 module_param(fw_max_bans_per_second, uint, 0400);
 MODULE_PARM_DESC(fw_max_bans_per_second, "泛洪保护下每秒最大封禁添加次数（默认 200）");
 module_param(fw_max_rate_entries, uint, 0644);
@@ -271,6 +279,17 @@ static int __init fw_init(void) {
     goto err_rebuild;
   }
 
+  /*
+   * 周期落盘：恢复完成之后启动。此后封禁/白名单的每次变更都只置脏标记，
+   * 由工作队列在下一拍（state_save_interval 秒）写入磁盘；断电不再等到卸载才保存。
+   * 失败不影响加载：保存路径可用性只影响持久化，不影响执行面。
+   */
+  ret = fw_state_periodic_start();
+  if (ret) {
+    pr_warn("周期状态保存启动失败: %d，仅保留卸载时保存\n", ret);
+    ret = 0;
+  }
+
   /* ---- 本机地址首次发现：必须在注册钩子之前 ---- */
   ret = fw_netdev_rebuild_local();
   if (ret) {
@@ -343,6 +362,9 @@ static void __exit fw_exit(void) {
 
   /* 2) 取消防抖中的 delayed work：此后不再重建本机地址表 */
   fw_netdev_cancel_sync();
+
+  /* 2b) 停周期落盘：保存路径要读封禁/白名单表，必须在清表之前停下来 */
+  fw_state_periodic_stop();
 
   /* 3) 注销钩子，并等所有在途读者离开 RCU 临界区 */
   nf_unregister_net_hook(&init_net, &nf_ops_ipv4);

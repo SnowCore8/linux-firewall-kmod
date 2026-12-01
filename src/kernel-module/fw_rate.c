@@ -683,6 +683,7 @@ static const char *fw_rate_protocol_check(const struct fw_rate_node *n,
 /* 总速率阈值：静态与动态取较大者；动态项无有效基线时不参与；两者都不适用时不判定 */
 static const char *fw_rate_total_check(const struct fw_rate_node *n) {
   u64 pps_threshold = 0, bps_threshold = 0;
+  bool pps_active = false, bps_active = false;
   bool use_static = READ_ONCE(fw_info.static_threshold_enabled);
   bool use_dynamic = READ_ONCE(fw_info.dynamic_threshold_enabled);
 
@@ -705,6 +706,7 @@ static const char *fw_rate_total_check(const struct fw_rate_node *n) {
         pps_threshold = U64_MAX; /* 阈值大到不可能命中，绝不退化成 0 */
       else
         pps_threshold = d_pps / 100;
+      pps_active = true;
       dynamic_used = true;
     }
     if (ratio && base_bps) {
@@ -714,6 +716,7 @@ static const char *fw_rate_total_check(const struct fw_rate_node *n) {
         bps_threshold = U64_MAX;
       else
         bps_threshold = d_bps / 100;
+      bps_active = true;
       dynamic_used = true;
     }
     if (!dynamic_used)
@@ -724,18 +727,22 @@ static const char *fw_rate_total_check(const struct fw_rate_node *n) {
     u64 s_pps = READ_ONCE(fw_info.max_packets_per_second);
     u64 s_bps = READ_ONCE(fw_info.max_bytes_per_second);
 
-    if (s_pps > pps_threshold)
+    if (s_pps > pps_threshold) {
       pps_threshold = s_pps;
-    if (s_bps > bps_threshold)
+      pps_active = true;
+    }
+    if (s_bps > bps_threshold) {
       bps_threshold = s_bps;
+      bps_active = true;
+    }
   }
 
-  if (!use_static && !use_dynamic)
+  if (!pps_active && !bps_active)
     return NULL;
 
-  if (atomic64_read(&n->smoothed_pps) > pps_threshold)
+  if (pps_active && atomic64_read(&n->smoothed_pps) > pps_threshold)
     return "total rate";
-  if (atomic64_read(&n->smoothed_bps) > bps_threshold)
+  if (bps_active && atomic64_read(&n->smoothed_bps) > bps_threshold)
     return "total rate";
   return NULL;
 }
@@ -980,7 +987,7 @@ static void fw_rate_probe_table(struct hlist_head *table, u32 *cnt, u32 max,
 
 void fw_rate_read_scanners(struct fw_scanner_row *port_scanners, u32 port_max,
                            struct fw_scanner_row *service_probes, u32 probe_max,
-                           u32 *probe_count) {
+                           u32 *scan_count, u32 *probe_count) {
   unsigned long now = jiffies;
   unsigned long pin = (unsigned long)FW_RATE_PIN_SECONDS * HZ;
   u32 n_scan = 0, n_probe = 0;
@@ -988,6 +995,8 @@ void fw_rate_read_scanners(struct fw_scanner_row *port_scanners, u32 port_max,
   if (!port_scanners || !service_probes || !probe_count)
     return;
   *probe_count = 0;
+  if (scan_count)
+    *scan_count = 0;
 
   rcu_read_lock();
   /* 只取最近活跃的条目，避免哈希顺序把真正的扫描者挤出结果集 */
@@ -997,5 +1006,7 @@ void fw_rate_read_scanners(struct fw_scanner_row *port_scanners, u32 port_max,
   fw_rate_probe_table(fw_info.rate_ipv6, &n_probe, probe_max, service_probes, now, pin);
   rcu_read_unlock();
 
+  if (scan_count)
+    *scan_count = n_scan;
   *probe_count = n_probe;
 }

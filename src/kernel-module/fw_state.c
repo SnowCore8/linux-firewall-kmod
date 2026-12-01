@@ -30,15 +30,18 @@
 
 #define pr_fmt(fmt) "firewall: " fmt
 
+#include <linux/atomic.h>
 #include <linux/crc32.h>
 #include <linux/errno.h>
 #include <linux/fcntl.h>
 #include <linux/fs.h>
+#include <linux/jiffies.h>
 #include <linux/kernel.h>
 #include <linux/kmod.h>
 #include <linux/ktime.h>
 #include <linux/slab.h>
 #include <linux/string.h>
+#include <linux/workqueue.h>
 
 #include "fw_state.h"
 #include "fw_ban.h"
@@ -73,6 +76,86 @@ static unsigned long fw_state_restored_flag;
  * 由 procfs stats 暴露给守护进程。用 atomic64 因为递增发生在保存路径（无锁上下文），
  * 而读取发生在 procfs show（不同 CPU）。 */
 static atomic64_t fw_state_save_truncated_count;
+
+/* ============================================================================
+ * 周期落盘
+ *
+ * 快照只在卸载时写，意味着断电、OOM-kill 后的重启会把「本次启动以来的全部封禁」
+ * 抹掉。这里以脏标记 + 延迟工作解决：变更路径只置位（原子操作，不阻塞），工作
+ * 队列每 state_save_interval 秒看一眼，脏才写。
+ * ==========================================================================*/
+
+/* 脏标记：封禁/白名单每次变更置位，落盘成功后清位。置位发生在任意 CPU 的
+ * 写路径（多数持锁），清位在工作队列线程，故用 atomic。 */
+static atomic_t fw_state_dirty = ATOMIC_INIT(0);
+static struct delayed_work fw_state_work;
+static struct workqueue_struct *fw_state_wq;
+static bool fw_state_periodic_on;
+
+/* 单拍间隔：参数按秒存，上限截到一天，避免误配置出一个几十年的定时器 */
+static unsigned long fw_state_interval_jiffies(void) {
+  unsigned int secs = fw_state_save_interval;
+
+  if (secs > 86400)
+    secs = 86400;
+  return (unsigned long)secs * HZ;
+}
+
+void fw_state_mark_dirty(void) {
+  atomic_set(&fw_state_dirty, 1);
+}
+
+static void fw_state_work_fn(struct work_struct *work) {
+  int ret;
+
+  if (atomic_xchg(&fw_state_dirty, 0)) {
+    ret = fw_state_save();
+    if (ret) {
+      /* 失败不丢标记：下一拍重试，否则一次瞬时 I/O 错误会把后续变更全部吞掉 */
+      atomic_set(&fw_state_dirty, 1);
+      pr_warn_ratelimited("周期状态保存失败: %d\n", ret);
+    }
+  }
+
+  if (fw_state_periodic_on) {
+    if (fw_state_save_interval)
+      queue_delayed_work(fw_state_wq, &fw_state_work, fw_state_interval_jiffies());
+    else
+      fw_state_periodic_on = false; /* 运行期把参数改成 0：停排下一拍 */
+  }
+}
+
+int fw_state_periodic_start(void) {
+  if (!fw_state_save_interval)
+    return 0;
+  if (fw_state_periodic_on)
+    return 0;
+
+  /*
+   * 独立工作队列：单拍里有 call_usermodehelper(UMH_WAIT_PROC) 与 vfs_fsync，
+   * 放在 system_wq 上会把同队列的其他内核工作一起卡住。
+   */
+  fw_state_wq = alloc_workqueue("fw_state", WQ_UNBOUND | WQ_MEM_RECLAIM, 0);
+  if (!fw_state_wq)
+    return -ENOMEM;
+
+  INIT_DELAYED_WORK(&fw_state_work, fw_state_work_fn);
+  fw_state_periodic_on = true;
+  queue_delayed_work(fw_state_wq, &fw_state_work, fw_state_interval_jiffies());
+  return 0;
+}
+
+void fw_state_periodic_stop(void) {
+  if (!fw_state_periodic_on)
+    return;
+
+  /* 先停重排，再取消：工作函数可能正在运行并已通过 periodic_on 检查，
+   * cancel_delayed_work_sync() 会等到它结束并撤销它排下的下一次。 */
+  fw_state_periodic_on = false;
+  cancel_delayed_work_sync(&fw_state_work);
+  destroy_workqueue(fw_state_wq);
+  fw_state_wq = NULL;
+}
 
 /* 按容量快照推出状态文件的可读上限（超出即视为损坏，不尝试恢复） */
 static size_t fw_state_max_file_size(void) {
@@ -251,7 +334,7 @@ static int fw_state_write_bans(struct file *file, loff_t *pos, u32 *crc, char *b
       char ip_str[FW_INET6_STR_LEN];
       char jail[sizeof(r->jail_name)];
       char reason[sizeof(r->reason)];
-      u64 remaining;
+      u64 expire, duration;
       int n;
 
       if (offset + i >= FW_STATE_MAX_BAN) {
@@ -259,14 +342,20 @@ static int fw_state_write_bans(struct file *file, loff_t *pos, u32 *crc, char *b
         continue;
       }
 
+      /*
+       * 写绝对到期时刻（expire）与总时长（duration），而不是剩余时长：
+       * 恢复时 shift = expire - now 与写入时刻无关，断电/挂起多久都不会算错。
+       * 永久封禁用 expire = 0 表示。
+       */
       if (r->is_permanent) {
-        remaining = 0;
+        expire = 0;
+        duration = 0;
       } else {
-        u64 expiry = r->banned_at + r->duration_secs;
+        expire = r->banned_at + r->duration_secs;
+        duration = r->duration_secs;
 
-        if (now >= expiry)
+        if (now >= expire)
           continue; /* 已到期待摘链，不写入 */
-        remaining = expiry - now;
       }
 
       /*
@@ -282,10 +371,11 @@ static int fw_state_write_bans(struct file *file, loff_t *pos, u32 *crc, char *b
       reason[sizeof(reason) - 1] = '\0';
       fw_state_sanitize_field(reason, sizeof(reason));
 
-      n = snprintf(buf, buf_size, "%s %s/%u %llu %s %s\n",
+      n = snprintf(buf, buf_size, "%s %s/%u %llu %llu %s %s\n",
                    r->af == FW_AF_INET6 ? "BAN_V6" : "BAN_V4", ip_str,
-                   (unsigned int)r->prefix_len, (unsigned long long)remaining,
-                   jail[0] ? jail : "api", reason[0] ? reason : "(none)");
+                   (unsigned int)r->prefix_len, (unsigned long long)expire,
+                   (unsigned long long)duration, jail[0] ? jail : "api",
+                   reason[0] ? reason : "(none)");
       if (n >= (int)buf_size) {
         ret = -ENOSPC;
         goto out;
@@ -399,7 +489,7 @@ int fw_state_save(void) {
     goto out_free_buf;
   }
 
-  n = snprintf(buf, 512, "FW_STATE 2\n");
+  n = snprintf(buf, 512, "FW_STATE %d\n", FW_STATE_VERSION);
   ret = fw_state_write_chunk(file, &pos, &crc, buf, n);
   if (ret)
     goto out_abort;
@@ -507,14 +597,14 @@ static ssize_t fw_state_verify_crc(char *buf, ssize_t len) {
  * strsep 会把 work 推进到缓冲区内部，故 base 另存一份用于 kfree：直接
  * kfree(work) 是释放非块首地址，slab 会当场报错。
  */
-static int fw_state_restore_ban(const char *rest, u8 af) {
+static int fw_state_restore_ban(const char *rest, u8 af, unsigned int version) {
   char *base, *work, *tok;
   char *time_str, *jail_str, *reason_str;
   union fw_addr addr;
   unsigned long remaining;
+  u64 banned_at = 0;
   u32 parsed_prefix;
   u8 prefix_len = fw_max_prefix_len(af);
-  u64 now;
   int ret;
 
   base = kstrdup(rest, GFP_KERNEL);
@@ -556,15 +646,53 @@ static int fw_state_restore_ban(const char *rest, u8 af) {
   }
 
   time_str = strsep(&work, " ");
-  jail_str = strsep(&work, " ");
-  reason_str = work; /* reason 为行尾剩余字段，可含空格 */
-
-  if (!time_str || kstrtoul(time_str, 10, &remaining) != 0) {
+  if (!time_str) {
     kfree(base);
     return -EINVAL;
   }
 
-  /* 超过一年视为损坏行 */
+  if (version >= 3) {
+    /* <expire_unix> <duration_secs> <jail> <reason...> */
+    char *dur_str = strsep(&work, " ");
+    u64 expire, duration;
+
+    if (!dur_str || kstrtoull(time_str, 10, &expire) != 0 ||
+        kstrtoull(dur_str, 10, &duration) != 0) {
+      kfree(base);
+      return -EINVAL;
+    }
+    jail_str = strsep(&work, " ");
+    reason_str = work;
+
+    if (expire == 0) {
+      remaining = 0; /* 永久封禁 */
+    } else {
+      u64 now_unix = ktime_get_real_seconds();
+
+      /* 停机期间已到期：不恢复，也不需要保留剩余时长 */
+      if (now_unix >= expire) {
+        kfree(base);
+        return 0;
+      }
+      remaining = (unsigned long)(expire - now_unix);
+      /* 起点用「到期 - 总时长」还原：写入后已运行的部分不会变成新的时长 */
+      banned_at = expire > duration ? expire - duration : 0;
+    }
+  } else {
+    /* 版本 ≤2：<remaining_secs> <jail> <reason...> */
+    jail_str = strsep(&work, " ");
+    reason_str = work;
+
+    if (kstrtoul(time_str, 10, &remaining) != 0) {
+      kfree(base);
+      return -EINVAL;
+    }
+    /* 旧格式只有剩余量，起点不可恢复：按「从此刻起还剩这么多」处理 */
+    if (remaining)
+      banned_at = ktime_get_real_seconds();
+  }
+
+  /* 超过一年视为损坏行（新旧格式共用同一上限） */
   if (remaining > 365UL * 24 * 60 * 60) {
     kfree(base);
     return -EINVAL;
@@ -575,17 +703,10 @@ static int fw_state_restore_ban(const char *rest, u8 af) {
     return 0; /* 已在白名单：不再恢复该封禁 */
   }
 
-  /*
-   * remaining == 0 ⇒ 永久；否则按原始起点换算：起点 = now - (总时长 - 剩余)，
-   * 但状态文件只存剩余量，总时长未知，故把「起点」定为 now，剩余时长即 duration。
-   * 这与旧的 unban_time = jiffies + remaining 语义完全一致，且 banned_at 保留了
-   * 外部时点求得的正确起点（供 UI 显示封禁时刻用）。
-   */
-  now = ktime_get_real_seconds();
   /* 与 fw_wl 恢复一样先归一化：短前缀条目必须存网络地址，否则同一网段的不同主机位
    * 会在同一桶里各建一条（fw_ban_find_locked 按地址全等比较） */
   fw_addr_normalize(af, &addr, prefix_len);
-  ret = fw_ban_restore(af, &addr, prefix_len, (u32)remaining, remaining ? now : 0,
+  ret = fw_ban_restore(af, &addr, prefix_len, (u32)remaining, banned_at,
                        reason_str && reason_str[0] ? reason_str : "restored",
                        jail_str && jail_str[0] ? jail_str : "api");
 
@@ -648,6 +769,20 @@ static int fw_state_restore_wl(const char *rest, u8 af) {
 }
 
 /*
+ * 头行版本号。头行缺失或不可解析时按版本 1 处理：那是更旧的实现写出的形状
+ * （无版本行、BAN 行只有剩余秒数、地址不带前缀）。
+ */
+static unsigned int fw_state_parse_version(const char *buf) {
+  unsigned int v;
+
+  if (strncmp(buf, "FW_STATE ", 9) != 0)
+    return 1;
+  if (kstrtouint(buf + 9, 10, &v) != 0)
+    return 1;
+  return v;
+}
+
+/*
  * 返回值：0 表示恢复完成，或首次启动确实没有状态文件（ENOENT）；负 errno 表示
  * 快照存在却读不到/不可用。后者不能静默降级——白名单没恢复回来，内核照常收包，
  * 管理员自己的地址就可能被当成攻击源封掉。调用方据此放弃加载（fw_main.c）。
@@ -662,6 +797,7 @@ int fw_state_restore(void) {
   size_t cap;
   loff_t isize;
   ssize_t len = 0;
+  unsigned int version;
   int ret = 0;
 
   /*
@@ -757,6 +893,9 @@ out_close:
     goto out;
   }
 
+  /* 版本决定 BAN 行第三个字段是绝对到期时刻（≥3）还是剩余秒数（≤2） */
+  version = fw_state_parse_version(buf);
+
   for (int pass = 0; pass < 2; pass++) {
     char *p = work;
 
@@ -780,9 +919,9 @@ out_close:
           (void)fw_state_restore_wl(rest, FW_AF_INET6);
       } else {
         if (strcmp(line, "BAN_V4") == 0)
-          (void)fw_state_restore_ban(rest, FW_AF_INET);
+          (void)fw_state_restore_ban(rest, FW_AF_INET, version);
         else if (strcmp(line, "BAN_V6") == 0)
-          (void)fw_state_restore_ban(rest, FW_AF_INET6);
+          (void)fw_state_restore_ban(rest, FW_AF_INET6, version);
       }
     }
   }

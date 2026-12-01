@@ -20,6 +20,7 @@
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 
+
 export default defineConfig({
   plugins: [react()],
 
@@ -50,6 +51,8 @@ export default defineConfig({
           if (id.includes('node_modules')) {
             // ECharts 体积大且仅在图表页使用，独立 chunk 按需加载
             if (id.includes('echarts')) return 'vendor-echarts'
+            // Ant Design 组件库独立，避免与业务代码混在一起
+            // @ant-design/icons 单独 chunk，antd 让 Vite 自动优化
             // Ant Design 组件库独立，避免与业务代码混在一起
             if (id.includes('antd') || id.includes('@ant-design')) return 'vendor-antd'
             // React 核心稳定不变，长期缓存

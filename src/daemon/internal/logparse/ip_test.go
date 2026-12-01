@@ -55,7 +55,7 @@ func TestExtractRejectsMalformedShapes(t *testing.T) {
 
 func TestReservedPredicateMatchesLegacySet(t *testing.T) {
 	reserved := []string{
-		"0.0.0.0", "0.1.2.3", "127.0.0.1", "224.0.0.1", "239.255.255.255",
+		"0.0.0.0", "0.1.2.3", "127.0.0.1", "169.254.169.254", "224.0.0.1", "239.255.255.255",
 		"255.255.255.255", "::1", "::", "ff02::1", "fe80::1",
 	}
 	for _, s := range reserved {

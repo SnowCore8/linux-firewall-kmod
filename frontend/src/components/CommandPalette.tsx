@@ -359,3 +359,5 @@ export function CommandPalette({ open, onClose, onRefresh }: CommandPaletteProps
     </Modal>
   )
 }
+
+export default CommandPalette

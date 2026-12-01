@@ -39,6 +39,23 @@ func (h *APIHandlers) UpdateJail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 先落盘再改内存：启停是应急动作，进程重启后必须仍保持禁用。目录模式写
+	// `_jail_enabled.yaml`（加载时最后合并），单文件模式就地改写该 jail 的
+	// enabled。写失败就回 40004 并保持内存不变，不能让面板显示已禁用、重启后
+	// 又从文件恢复启用。
+	if h.getConfigPath != nil {
+		if path := h.getConfigPath(); path != "" {
+			h.configFileMu.Lock()
+			err := config.PersistJailEnabled(path, name, req.Enabled)
+			h.configFileMu.Unlock()
+			if err != nil {
+				h.server.logger.Error("jail 启用状态写回配置失败", "jail", name, "path", path, "error", err)
+				WriteCode(w, httpcontract.Code40004, "更新 jail 状态失败："+err.Error())
+				return
+			}
+		}
+	}
+
 	h.jailController.SetEnabled(name, req.Enabled)
 
 	h.server.logger.Info("Jail 启用状态已更新", "jail", name, "enabled", req.Enabled)

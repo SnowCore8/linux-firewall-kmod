@@ -1,6 +1,6 @@
 import { useId, useMemo } from 'react'
-import ReactECharts from 'echarts-for-react'
-import type { EChartsOption } from 'echarts-for-react'
+import type { EChartsCoreOption } from 'echarts/core'
+import ReactECharts from './ReactECharts.tsx'
 import { EmptyState } from '../state/EmptyState.tsx'
 import { useTheme } from '../../providers/ThemeProvider.tsx'
 import { CHART_COLORS, chartBaseTheme } from '../../theme/tokens.ts'
@@ -44,7 +44,7 @@ export function useChartBase(): ChartBase {
 }
 
 export interface BaseChartProps {
-  option: EChartsOption
+  option: EChartsCoreOption
   /** 图表标题，用作无障碍名称（如「封禁趋势」）。缺省时依次取 option.title、序列名、图形类型名。 */
   title?: string
   /** 图表高度（px 或 CSS 长度）。 */

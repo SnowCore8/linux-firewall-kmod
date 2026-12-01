@@ -130,7 +130,7 @@ func TestAggregateBanHistoryBySubnetGroupsAddresses(t *testing.T) {
 	record("203.0.113.12", 1)
 	record("2001:db8:1::7", 2)
 
-	aggregates, err := db.AggregateBanHistoryBySubnet(24, 48)
+	aggregates, err := db.AggregateBanHistoryBySubnet(24, 48, 1, 10000)
 	if err != nil {
 		t.Fatalf("聚合失败: %v", err)
 	}
@@ -148,7 +148,20 @@ func TestAggregateBanHistoryBySubnetGroupsAddresses(t *testing.T) {
 		t.Errorf("2001:db8:1::/48 = %+v，期望 2 次 / 1 个地址", v6)
 	}
 
-	if _, err := db.AggregateBanHistoryBySubnet(33, 48); err == nil {
+	// 地址级筛子：minBans=2 时 203.0.113.12（1 次）不进聚合，段内只剩 1 个地址/3 次。
+	filtered, err := db.AggregateBanHistoryBySubnet(24, 48, 2, 10000)
+	if err != nil {
+		t.Fatalf("带地址级阈值聚合失败: %v", err)
+	}
+	byCIDR = make(map[string]BanSubnetAggregate, len(filtered))
+	for _, a := range filtered {
+		byCIDR[a.CIDR] = a
+	}
+	if v4 := byCIDR["203.0.113.0/24"]; v4.BanCount != 3 || v4.UniqueIPs != 1 {
+		t.Errorf("minBans=2 后 203.0.113.0/24 = %+v，期望 3 次 / 1 个地址", v4)
+	}
+
+	if _, err := db.AggregateBanHistoryBySubnet(33, 48, 1, 10000); err == nil {
 		t.Error("IPv4 前缀长度 33 应当报错，而不是悄悄按 /32 处理")
 	}
 }

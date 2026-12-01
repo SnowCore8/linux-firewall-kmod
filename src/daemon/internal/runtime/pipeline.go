@@ -352,7 +352,11 @@ func (p *Pipeline) judgeLine(ctx *lineCtx, ip netip.Addr, via logparse.MatchVia,
 
 	// 情报命中：高置信度的已知恶意源直接封禁，跳过失败窗口计数。
 	// 低置信度命中不特殊处理，继续走常规阈值——由本地行为决定是否封禁。
-	if p.intel != nil {
+	//
+	// 内网来源不参与直封：聚合型情报源可能带 RFC1918 噪声，而受监视日志里的内网地址
+	// （LAN SSH、反代）是本地基础设施。即便缓存里仍有这类前缀，也必须回落到常规阈值
+	// 路径，让内网 +3 加数与失败窗口生效。
+	if p.intel != nil && !decision.IsInternal(ip) {
 		if source, confidence, ok := p.intel.ThreatLookup(ip); ok && confidence >= feedBanConfidence {
 			plan := decision.PlanBan(
 				state.policy.BanTime,

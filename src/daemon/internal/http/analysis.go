@@ -204,11 +204,12 @@ func totalRisk(vec persist.RiskVectorRow) float64 {
 
 // getActiveAttackCount 取当前活跃攻击源数：内核扫描/探测检测列出的有效源行数之和
 // （端口扫描行 + 服务探测行）。与 /stats/port-scanners、/stats/service-probes 同源于
-// 内核快照的 Analysis 聚合；packedRows 只数数组里真正被填充的行，不含累计事件计数。
+// 内核快照的 Analysis 聚合；行数按有效地址族数出，**不能**拿 port_scan_count 当行数——
+// 那个字段是累计检出事件数，累计 ≥20 时会被 min(count, 20) 钉成常量。
 func (h *APIHandlers) getActiveAttackCount() uint32 {
 	a := h.kernelSnapshot().Analysis
-	scanners := packedRows(a.PortScanCount, len(a.PortScanners))
-	probes := packedRows(a.ServiceProbeCount, len(a.ServiceProbes))
+	scanners := len(h.scannerRows(a.PortScanners[:]))
+	probes := len(h.probeRows(a.ServiceProbes[:]))
 	return uint32(scanners + probes)
 }
 

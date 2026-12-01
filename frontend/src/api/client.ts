@@ -196,7 +196,12 @@ export async function apiFetch<T>(path: string, opts: ApiRequestOptions = {}): P
   let body: unknown
   try {
     body = await res.json()
-  } catch {
+  } catch (err) {
+    // 读响应体期间被调用方取消（组件卸载、Logs 切回实时流等）不是解析失败：
+    // 归为 aborted，调用方据此静默忽略，而不是闪一次「响应体不是合法 JSON」。
+    if (opts.signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+      throw new ApiError('aborted', '请求已取消', 0, 0)
+    }
     throw new ApiError(
       res.ok ? 'parse' : 'http',
       res.ok ? '响应体不是合法 JSON' : `HTTP ${res.status}`,

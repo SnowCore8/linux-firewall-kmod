@@ -47,7 +47,7 @@ func (db *DB) GetIPReputation(ip string) (*IPReputation, error) {
 	)
 	ctx, cancel := db.queryCtx()
 	defer cancel()
-	err := db.conn.QueryRowContext(ctx,
+	err := db.reader().QueryRowContext(ctx,
 		`SELECT `+reputationColumns+`
 		 FROM ip_reputation
 		 WHERE ip = ?`,
@@ -155,7 +155,7 @@ func (db *DB) RecoverReputation(recoveryRate int, maxScore int) (int, error) {
 }
 
 func (db *DB) GetAllReputations() ([]IPReputation, error) {
-	rows, err := db.conn.Query(
+	rows, err := db.reader().Query(
 		`SELECT ` + reputationColumns + `
 		 FROM ip_reputation
 		 ORDER BY score ASC`,
@@ -183,7 +183,7 @@ func (db *DB) GetLowReputationIPs(threshold int, limit int) ([]IPReputation, err
 	if limit <= 0 {
 		limit = 20
 	}
-	rows, err := db.conn.Query(
+	rows, err := db.reader().Query(
 		`SELECT `+reputationColumns+`
 		 FROM ip_reputation
 		 WHERE score < ?

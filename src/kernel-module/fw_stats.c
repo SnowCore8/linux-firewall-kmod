@@ -165,8 +165,8 @@ void fw_stat_account(u32 pkt_len, u8 ttl, bool is_fragment, u16 dst_port,
 void fw_stat_global_traffic(u32 pkt_len) {
   struct fw_stats_pcpu *s = this_cpu_ptr(stats_pcpu);
 
-  s->global_packets++;
-  s->global_bytes += pkt_len;
+  atomic64_inc(&s->global_packets);
+  atomic64_add(pkt_len, &s->global_bytes);
 }
 
 /* ============================================================================
@@ -351,30 +351,27 @@ static void fw_icmp_merge(struct fw_icmp_cpu_slot *slot) {
 
 static void fw_stats_flush_local(void *info) {
   struct fw_stats_pcpu *s = this_cpu_ptr(stats_pcpu);
+  u64 v;
   u32 i;
 
   (void)info;
 
-  if (s->packets_accepted) {
-    atomic64_add(s->packets_accepted, &fw_info.packets_accepted);
-    s->packets_accepted = 0;
-  }
-  if (s->packets_dropped) {
-    atomic64_add(s->packets_dropped, &fw_info.packets_dropped);
-    s->packets_dropped = 0;
-  }
-  if (s->tcp_anomaly_dropped) {
-    atomic64_add(s->tcp_anomaly_dropped, &fw_info.tcp_anomaly_dropped);
-    s->tcp_anomaly_dropped = 0;
-  }
-  if (s->global_packets) {
-    atomic64_add(s->global_packets, &fw_info.global_traffic_packets);
-    s->global_packets = 0;
-  }
-  if (s->global_bytes) {
-    atomic64_add(s->global_bytes, &fw_info.global_traffic_bytes);
-    s->global_bytes = 0;
-  }
+  /* xchg 与热路径的 atomic64_inc 互斥：一次 flush 不会把同一增量并入两次。 */
+  v = atomic64_xchg(&s->packets_accepted, 0);
+  if (v)
+    atomic64_add(v, &fw_info.packets_accepted);
+  v = atomic64_xchg(&s->packets_dropped, 0);
+  if (v)
+    atomic64_add(v, &fw_info.packets_dropped);
+  v = atomic64_xchg(&s->tcp_anomaly_dropped, 0);
+  if (v)
+    atomic64_add(v, &fw_info.tcp_anomaly_dropped);
+  v = atomic64_xchg(&s->global_packets, 0);
+  if (v)
+    atomic64_add(v, &fw_info.global_traffic_packets);
+  v = atomic64_xchg(&s->global_bytes, 0);
+  if (v)
+    atomic64_add(v, &fw_info.global_traffic_bytes);
 
   for (i = 0; i < FW_UDP_CPU_SLOTS; i++) {
     if (s->udp[i].packets) {
@@ -515,6 +512,7 @@ void fw_stats_read_analysis(struct fw_analysis_snapshot *out) {
   out->port_scan_count = atomic_read(&fw_info.port_scan_detected);
   out->port_scan_threshold = PORT_SCAN_THRESHOLD;
   out->service_probe_threshold = SERVICE_PROBE_THRESHOLD;
-  fw_rate_read_scanners(out->port_scanners, PORT_SCAN_MAX_RESULTS, out->service_probes,
-                        SERVICE_PROBE_MAX_RESULTS, &out->service_probe_count);
+  fw_rate_read_scanners(out->port_scanners, PORT_SCAN_MAX_RESULTS,
+                        out->service_probes, SERVICE_PROBE_MAX_RESULTS,
+                        &out->port_scan_rows, &out->service_probe_count);
 }

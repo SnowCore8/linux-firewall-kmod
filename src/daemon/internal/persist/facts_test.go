@@ -389,6 +389,28 @@ func TestStopDrainsQueuedRiskEvents(t *testing.T) {
 	f.Stop()
 }
 
+// 引擎缓存/进程重启后，下一次事件必须先在库里的向量上累加，而不是从零覆盖。
+func TestRiskVectorSeedsFromDBAfterRestart(t *testing.T) {
+	db := newTestDB(t)
+	ip := "203.0.113.53"
+	last := time.Now().Unix()
+	if err := db.UpsertRiskVector(ip, risk.RiskVector{Failure: 7}, last); err != nil {
+		t.Fatalf("预置风险向量失败: %v", err)
+	}
+
+	f := NewFacts(db, FactsOptions{RiskEngineEnabled: true})
+	defer f.Stop()
+	f.RecordFailure(addr(t, ip))
+
+	vec, ok := f.RiskVector(addr(t, ip))
+	if !ok {
+		t.Fatal("记录失败后应能读到向量")
+	}
+	if vec.Failure < 7.99 || vec.Failure > 8.01 {
+		t.Fatalf("Failure = %v，期望 7 + 1 = 8（未从库中续上历史）", vec.Failure)
+	}
+}
+
 // Stop 之后仍可能有一条在途判定调用 RecordRiskEvent：不得向已关闭的 channel 发送。
 func TestRecordRiskEventAfterStopIsSafe(t *testing.T) {
 	db := newTestDB(t)
@@ -619,4 +641,33 @@ func TestCurrentOrReaddReinsertsEvictedEntry(t *testing.T) {
 		t.Error("重新挂回的条目没有进入索引")
 	}
 	f.mu.Unlock()
+}
+
+// 运行期关闭风险引擎后不再记录事件：引擎常驻，但 LiveEnabled 关闭期间新 IP 不应
+// 在缓存里出现；重新打开后恢复累积。
+func TestRiskEngineLiveToggleGatesRecording(t *testing.T) {
+	db := newTestDB(t)
+	enabled := false
+	f := NewFacts(db, FactsOptions{
+		RiskEngineEnabled: true,
+		RiskEnabled:       func() bool { return enabled },
+	})
+	defer f.Stop()
+
+	off := addr(t, "203.0.113.61")
+	f.RecordFailure(off)
+	if _, ok := f.RiskVector(off); ok {
+		t.Fatal("开关关闭时 RecordFailure 不应创建向量")
+	}
+	if f.RiskEngineEnabled() {
+		t.Fatal("开关关闭时 RiskEngineEnabled() 应为 false")
+	}
+
+	enabled = true
+	on := addr(t, "203.0.113.62")
+	f.RecordFailure(on)
+	vec, ok := f.RiskVector(on)
+	if !ok || vec.Failure < 0.99 {
+		t.Fatalf("开关打开后应记录失败事件，vector=%+v ok=%v", vec, ok)
+	}
 }

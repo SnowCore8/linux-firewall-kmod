@@ -23,10 +23,19 @@ var validName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 
 // DB 是持久层的核心句柄，封装 SQLite 连接与风险向量衰减状态。
 //
-// 单实例单连接（MaxOpenConns=1），所有查询串行化以避免 SQLite 的写竞争。
+// 两条连接池：
+//   - conn 是唯一的写连接（MaxOpenConns=1），所有写入（含事务）都走它，串行化以避免
+//     SQLite 写竞争；
+//   - read 是全部 SELECT 的专用只读连接（WAL 下与写不互斥）。隔离后，一条全表统计
+//     查询不再占住写连接，判定主链路的信誉读、封禁次数读与周期落盘不必排在它后面。
+//
+// 读走 read、写走 conn 是本包的唯一纪律：持久层的每个读方法都经 reader() 取连接，
+// 不要在方法里直接写 db.conn.Query*。
+//
 // riskWeights 由装配方通过 SetRiskVectorWeights 注入，保证库侧衰减与引擎读的是同一份权重。
 type DB struct {
 	conn   *sql.DB
+	read   *sql.DB
 	logger *slog.Logger
 	path   string
 
@@ -77,13 +86,34 @@ func NewDB(cfg Config) (*DB, error) {
 		return nil, fmt.Errorf("set busy_timeout: %w", err)
 	}
 
+	// 只读池：单连接即可把「分析查询」与「判定主链路」彻底隔开。多开只会让几条
+	// 慢查询彼此排队的同时多占文件句柄，并不会提高面板吞吐。
+	//
+	// busy_timeout 是逐连接的 PRAGMA，必须在池上自己设一次；journal_mode/synchronous
+	// 是库级持久属性（已由写连接设定），只读连接不需要重复。
+	read, err := sql.Open("sqlite", cfg.Path)
+	if err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("open read pool %s: %w", cfg.Path, err)
+	}
+	read.SetMaxOpenConns(1)
+	read.SetMaxIdleConns(1)
+	read.SetConnMaxLifetime(0)
+	if _, err := read.Exec("PRAGMA busy_timeout=5000"); err != nil {
+		read.Close()
+		conn.Close()
+		return nil, fmt.Errorf("set read busy_timeout: %w", err)
+	}
+
 	db := &DB{
 		conn:   conn,
+		read:   read,
 		logger: cfg.Logger,
 		path:   cfg.Path,
 	}
 
 	if err := db.migrate(); err != nil {
+		read.Close()
 		conn.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
@@ -91,8 +121,23 @@ func NewDB(cfg Config) (*DB, error) {
 	return db, nil
 }
 
+// reader 返回分析类查询专用连接；未建立只读池时退回写连接（单测里直接构造的 DB）。
+func (db *DB) reader() *sql.DB {
+	if db.read != nil {
+		return db.read
+	}
+	return db.conn
+}
+
 func (db *DB) Close() error {
-	return db.conn.Close()
+	var err error
+	if db.read != nil {
+		err = db.read.Close()
+	}
+	if cerr := db.conn.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }
 
 // queryCtx 返回带执行超时的上下文，供主链路上的数据库操作使用。

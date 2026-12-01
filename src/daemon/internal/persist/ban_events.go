@@ -84,7 +84,7 @@ func (db *DB) BanDurationSamples(limit int) ([]BanEvent, error) {
 	if limit <= 0 {
 		limit = 10000
 	}
-	rows, err := db.conn.Query(
+	rows, err := db.reader().Query(
 		`SELECT is_permanent, duration_secs FROM ban_events ORDER BY banned_at DESC LIMIT ?`,
 		limit,
 	)
@@ -129,7 +129,7 @@ type BanLevelRow struct {
 // 就代表「它被封到了第 ban_count 级」。分级成效问的是「封到第 L 级的地址里有多少还得
 // 再升到下一级」，这份底账足够回答，不需要把全表搬回 Go 侧。
 func (db *DB) GetBanLevelRows() ([]BanLevelRow, error) {
-	rows, err := db.conn.Query(
+	rows, err := db.reader().Query(
 		`SELECT ip, ban_count, MAX(is_permanent) FROM ban_events
 		 WHERE ban_count > 0
 		 GROUP BY ip, ban_count`,
@@ -174,7 +174,7 @@ type JailBanStats struct {
 // 聚合在 SQL 内完成：先把窗口内的事件折成「地址 × jail」的计数，再按 jail 汇总。
 // 调用方拿到的计数覆盖整个窗口，不受任何行数上限截断，也不需要把明细读进内存。
 func (db *DB) BanJailStatsSince(since int64) ([]JailBanStats, error) {
-	rows, err := db.conn.Query(
+	rows, err := db.reader().Query(
 		`SELECT jail_name, SUM(per_ip), COUNT(*),
 		        SUM(CASE WHEN per_ip >= 2 THEN 1 ELSE 0 END), MAX(last_banned)
 		 FROM (
@@ -220,7 +220,7 @@ type JailDurationStats struct {
 // 间隔用 LAG 在 SQL 内按 (jail, ip) 求出，中位数用 ROW_NUMBER 定位中间一两行后取均值：
 // 两步都只把聚合结果带回 Go，事件明细不出库。
 func (db *DB) BanDurationStatsSince(since int64) ([]JailDurationStats, error) {
-	rows, err := db.conn.Query(
+	rows, err := db.reader().Query(
 		`WITH gaps AS (
 			SELECT jail_name,
 			       banned_at - LAG(banned_at) OVER (PARTITION BY jail_name, ip ORDER BY banned_at) AS gap
@@ -287,7 +287,7 @@ type IPBanAggregate struct {
 // 每行是一个**地址**而不是一条事件：网段分布只需要「每个地址被封了几次、最后一次何时」，
 // 事件明细搬回来只会让内存随攻击量线性增长。
 func (db *DB) BanAggregatesByIPSince(since int64) ([]IPBanAggregate, error) {
-	rows, err := db.conn.Query(
+	rows, err := db.reader().Query(
 		`SELECT ip, COUNT(*), MAX(banned_at)
 		 FROM ban_events
 		 WHERE banned_at >= ?
@@ -331,7 +331,7 @@ type IPBanIntervalStats struct {
 // 只返回被封 ≥2 次的地址（一次封禁没有间隔可算）。所有间隔统计都在 SQL 内按地址聚合，
 // Go 侧拿到的是一行一个地址，不会随事件总量增长。
 func (db *DB) GetIPBanIntervalStats() ([]IPBanIntervalStats, error) {
-	rows, err := db.conn.Query(
+	rows, err := db.reader().Query(
 		`WITH ordered AS (
 			SELECT id, ip, jail_name, banned_at,
 			       LAG(banned_at) OVER (PARTITION BY ip ORDER BY banned_at, id) AS prev
@@ -420,7 +420,7 @@ func (db *DB) GetJailBanWindowCounts(now int64) ([]JailBanWindowCounts, error) {
 	dayAgo := now - 86400
 	prevDayAgo := now - 2*86400
 	weekAgo := now - 7*86400
-	rows, err := db.conn.Query(
+	rows, err := db.reader().Query(
 		`SELECT jail_name,
 		        SUM(CASE WHEN banned_at >= ? THEN 1 ELSE 0 END),
 		        SUM(CASE WHEN banned_at >= ? AND banned_at < ? THEN 1 ELSE 0 END),
@@ -461,7 +461,7 @@ type JailBanRecord struct {
 // 协同检测要在每个 jail 的时间轴上滑窗，但窗口只有几百秒，把整表读进内存没有必要：
 // 回调期间调用方只保留当前窗口内的行，内存上界是「一个窗口内的封禁数」而不是表大小。
 func (db *DB) StreamJailBans(fn func(JailBanRecord) error) error {
-	rows, err := db.conn.Query(
+	rows, err := db.reader().Query(
 		`SELECT jail_name, banned_at, ip
 		 FROM ban_events
 		 ORDER BY jail_name, banned_at, ip`,
@@ -503,7 +503,7 @@ func (db *DB) BanTimestampsByIPs(ips []string) (map[string][]int64, error) {
 		for _, ip := range chunk {
 			args = append(args, ip)
 		}
-		rows, err := db.conn.Query(
+		rows, err := db.reader().Query(
 			`SELECT ip, banned_at FROM ban_events
 			 WHERE ip IN (`+placeholders+`)
 			 ORDER BY ip, banned_at`,
@@ -536,7 +536,7 @@ func (db *DB) GetBanEvents(limit int) ([]BanEvent, error) {
 	if limit <= 0 {
 		limit = 100
 	}
-	rows, err := db.conn.Query(
+	rows, err := db.reader().Query(
 		`SELECT `+banEventColumns+`
 		 FROM ban_events
 		 ORDER BY banned_at DESC
@@ -566,7 +566,7 @@ func (db *DB) GetBanEventsByIP(ip string, limit int) ([]BanEvent, error) {
 	if limit <= 0 {
 		limit = 50
 	}
-	rows, err := db.conn.Query(
+	rows, err := db.reader().Query(
 		`SELECT `+banEventColumns+`
 		 FROM ban_events
 		 WHERE ip = ?
@@ -597,7 +597,7 @@ func (db *DB) GetBanEventsByJail(jailName string, limit int) ([]BanEvent, error)
 	if limit <= 0 {
 		limit = 50
 	}
-	rows, err := db.conn.Query(
+	rows, err := db.reader().Query(
 		`SELECT `+banEventColumns+`
 		 FROM ban_events
 		 WHERE jail_name = ?
@@ -626,7 +626,7 @@ func (db *DB) GetBanEventsByJail(jailName string, limit int) ([]BanEvent, error)
 
 func (db *DB) CountBanEventsSince(since time.Time) (int, error) {
 	var count int
-	err := db.conn.QueryRow(
+	err := db.reader().QueryRow(
 		`SELECT COUNT(*) FROM ban_events WHERE banned_at >= ?`,
 		since.Unix(),
 	).Scan(&count)
@@ -637,7 +637,7 @@ func (db *DB) CountBanEventsSince(since time.Time) (int, error) {
 }
 
 func (db *DB) GetRecidivismStats() (totalIPs int, recidivistIPs int, recidivismRate float64, err error) {
-	err = db.conn.QueryRow(`
+	err = db.reader().QueryRow(`
 		SELECT 
 			COUNT(DISTINCT ip) as total_ips,
 			COUNT(DISTINCT CASE WHEN ban_count > 1 THEN ip END) as recidivist_ips
@@ -656,7 +656,7 @@ func (db *DB) GetTopRecidivists(limit int) ([]BanEvent, error) {
 	if limit <= 0 {
 		limit = 10
 	}
-	rows, err := db.conn.Query(
+	rows, err := db.reader().Query(
 		`SELECT ip, jail_name, MAX(banned_at) as banned_at, MAX(ban_count) as ban_count, 
 		        MAX(is_permanent) as is_permanent, MIN(created_at) as created_at
 		 FROM ban_events

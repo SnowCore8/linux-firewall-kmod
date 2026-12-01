@@ -19,20 +19,10 @@ const (
 	authUnauthorizedBody = authUnauthorizedText + "\n"
 )
 
-// RequireAuth 包装 handler，实现契约的 auth=required 组。
+// RequireAuth 包装 handler，实现契约的 auth=required 组（静态凭据）。
 //
-// 凭据有两种来源，值都是 Basic 凭据本体 `user:pass` 的 base64：
-//
-//   - `Authorization: Basic <b64>`：fetch 走这条；
-//   - `?access_token=<b64>`：浏览器不允许给 EventSource 设请求头，SSE 只能走 query
-//     （契约 auth.token_query）。
-//
-// 缺凭据或凭据不符都回 401 纯文本，且**有意不发 WWW-Authenticate**：那个头会让浏览器
-// 弹原生凭据对话框，对话框挂起 fetch，用户看到的是「输错密码后按钮永久转圈」。本项目
-// 用应用内登录表单、凭据由前端显式携带，严格 HTTP 语义在这里让位于可用性。
-//
-// 两项凭据都为空 = 未配置认证，一律放行；半配置（只填一项）按失败处理——否则一个配置
-// 笔误就把整个 API 敞开了。
+// 生产路径用 APIHandlers.RequireAuth：它优先走凭据的活取值，SIGHUP 换凭据后下一次
+// 请求立即生效。本函数保留静态形态供用例与未接活配置的装配使用。
 func RequireAuth(username, password string, lockout *AuthLockout, next http.HandlerFunc) http.HandlerFunc {
 	// 两项都空：未配置认证，原样交回 next——不套一层「永远放行」的闭包，免得装饰链
 	// 上多一个看不出语义的中转。
@@ -46,7 +36,26 @@ func RequireAuth(username, password string, lockout *AuthLockout, next http.Hand
 	if username == "" || password == "" {
 		return alwaysUnauthorized
 	}
+	return RequireAuthFunc(func() (string, string) { return username, password }, lockout, next)
+}
+
+// RequireAuthFunc 是每请求读取凭据的认证中间件。
+//
+// getCreds 必须在每次请求时调用（组合根传入带 config 读锁的闭包），返回值才代表
+// 「此刻」的配置。把凭据在注册路由时拷进闭包会让 SIGHUP 改密永远不生效——旧口令
+// 在进程生命周期内一直可用，与 docs/zh/architecture/daemon.md 的「每请求读取」矛盾。
+func RequireAuthFunc(getCreds func() (username, password string), lockout *AuthLockout, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		username, password := getCreds()
+		// 两项都空：未配置认证，全部放行；半配置：结构性拒绝（理由见 RequireAuth）。
+		if username == "" && password == "" {
+			next(w, r)
+			return
+		}
+		if username == "" || password == "" {
+			alwaysUnauthorized(w, r)
+			return
+		}
 		// 先过锁定门：锁定期内连正确凭据也拒（契约 auth 段）。
 		if !lockout.Allow() {
 			unauthorized(w)
@@ -67,6 +76,17 @@ func RequireAuth(username, password string, lockout *AuthLockout, next http.Hand
 		lockout.RecordSuccess()
 		next(w, r)
 	}
+}
+
+// RequireAuth 是 APIHandlers 的认证包装入口：凭据活取值优先。
+//
+// 路由注册时调用的是它（表达式里保留 RequireAuth 字样，契约校验器按名字识别
+// auth=required 组）。credentials 为 nil 时回落到注册期传入的静态值。
+func (h *APIHandlers) RequireAuth(next http.HandlerFunc) http.HandlerFunc {
+	if h.credentials != nil {
+		return RequireAuthFunc(h.credentials, h.lockout, next)
+	}
+	return RequireAuth(h.username, h.password, h.lockout, next)
 }
 
 // alwaysUnauthorized 是半配置凭据下的 auth=required 面：整组端点一律 401。

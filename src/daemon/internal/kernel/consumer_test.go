@@ -28,6 +28,8 @@ type fakeSampler struct {
 	ratesErr error
 	bans     []contract.BanEntry
 	bansErr  error
+	wl       []contract.WhitelistEntry
+	wlErr    error
 
 	calls map[string]int
 }
@@ -76,11 +78,24 @@ func (f *fakeSampler) ListBansAll(time.Duration) ([]contract.BanEntry, error) {
 	return f.bans, f.bansErr
 }
 
+func (f *fakeSampler) ListWhitelistAll(time.Duration) ([]contract.WhitelistEntry, error) {
+	f.count("whitelist")
+	return f.wl, f.wlErr
+}
+
 // fakePublisher 记录推送过的域名与载荷序列。
 type fakePublisher struct {
 	mu     sync.Mutex
+	active int
 	domain []string
 	data   []any
+}
+
+// Active 让周期推送能据订阅者数量决定是否构造载荷（0 = 没人听）。
+func (p *fakePublisher) Active() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.active
 }
 
 func (p *fakePublisher) Publish(event string, data any) {
@@ -676,6 +691,30 @@ func TestPublishDomainTakesPayloadFromMirror(t *testing.T) {
 	}
 }
 
+// TestPublishSnapshotHonorsSubscribers 验证周期推送只在有人订阅时构造并发布四域载荷：
+// 没有订阅者还逐秒做整表序列化，是把 CPU 花在没人收的帧上。
+func TestPublishSnapshotHonorsSubscribers(t *testing.T) {
+	f := newPumpFixture(t)
+
+	f.pump.PublishSnapshot("周期推送")
+	if got := f.pub.domains(); len(got) != 0 {
+		t.Fatalf("无订阅者却推送了 %v", got)
+	}
+
+	f.pub.active = 1
+	f.pump.PublishSnapshot("周期推送")
+	got := f.pub.domains()
+	want := []string{DomainBans, DomainWhitelist, DomainStats, DomainRates}
+	if len(got) != len(want) {
+		t.Fatalf("订阅者在线的推送序列 = %v，期望四域 %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("第 %d 帧 = %q，期望 %q", i, got[i], want[i])
+		}
+	}
+}
+
 // TestPublishSkippedWithoutMirror 验证「没有可信载荷就不发帧」：
 // 只接了 Publisher 而没接 Mirror 的泵一条都不推，而不是退回内部形状。
 //
@@ -1247,4 +1286,24 @@ func TestLeaseClaimedCallbackRunsOnceAfterAcceptance(t *testing.T) {
 			t.Fatalf("注册未确认仍回调 %d 次，期望 0", calls)
 		}
 	})
+}
+
+// 白名单对账必须以内核表为准：启动时镜像为空、事件只覆盖变化，不做全量同步就会漏掉
+// 历史条目、也会留下内核已删除的幽灵条目。
+func TestReconcileMirrorsKernelWhitelist(t *testing.T) {
+	fx := newPumpFixture(t)
+	// 本地残留一条内核已经删掉的条目。
+	fx.wl.Add(netip.MustParsePrefix("198.51.100.7/32"))
+
+	af, a := wireAddr(t, "203.0.113.9")
+	fx.sampler.wl = []contract.WhitelistEntry{
+		{AF: af, PrefixLen: 27, Addr: a},
+	}
+
+	fx.pump.reconcile()
+
+	list := fx.wl.List()
+	if len(list) != 1 || list[0] != "203.0.113.0/27" {
+		t.Fatalf("对账后的白名单 = %v，期望只剩内核里的 203.0.113.0/27", list)
+	}
 }

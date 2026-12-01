@@ -16,6 +16,7 @@ import { DEFAULT_PATH } from './nav.ts'
  * 打开对应详情抽屉——这样「实时告警点进来直达某 IP」与「手动浏览」走同一条渲染路径。
  */
 
+// Route chunks — lazy loaded for code splitting
 const Dashboard = lazy(() => import('../views/Dashboard.tsx'))
 const Bans = lazy(() => import('../views/Bans.tsx'))
 const Whitelist = lazy(() => import('../views/Whitelist.tsx'))
@@ -26,6 +27,40 @@ const ThreatFeeds = lazy(() => import('../views/ThreatFeeds.tsx'))
 const Analysis = lazy(() => import('../views/Analysis.tsx'))
 const Logs = lazy(() => import('../views/Logs.tsx'))
 const Settings = lazy(() => import('../views/Settings.tsx'))
+
+/**
+ * Route prefetch map — enables hover-based chunk preloading.
+ * Each path maps to a dynamic import that Vite has already split into its own chunk.
+ * Calling the function triggers the browser to fetch the chunk, reducing perceived
+ * navigation latency when the user actually clicks the menu item.
+ */
+const routePrefetchMap: Record<string, () => Promise<unknown>> = {
+  '/dashboard': () => import('../views/Dashboard.tsx'),
+  '/bans': () => import('../views/Bans.tsx'),
+  '/whitelist': () => import('../views/Whitelist.tsx'),
+  '/jails': () => import('../views/Jails.tsx'),
+  '/ddos': () => import('../views/Ddos.tsx'),
+  '/risk': () => import('../views/Risk.tsx'),
+  '/threat-feeds': () => import('../views/ThreatFeeds.tsx'),
+  '/analysis': () => import('../views/Analysis.tsx'),
+  '/logs': () => import('../views/Logs.tsx'),
+  '/settings': () => import('../views/Settings.tsx'),
+}
+
+/**
+ * Prefetch a route chunk by path. Safe to call multiple times — the browser
+ * deduplicates network requests for the same chunk URL. Call on menu hover
+ * to eliminate perceived navigation latency.
+ */
+export function prefetchRoute(path: string): void {
+  const loader = routePrefetchMap[path]
+  if (loader) {
+    // Fire and forget; browser caches the chunk
+    loader().catch(() => {
+      // Network error during prefetch is non-fatal; actual navigation will retry
+    })
+  }
+}
 
 /** 未登录时重定向到登录页；已登录访问 /login 由 Login 自身跳回概览。 */
 function RequireAuth({ children }: { children: ReactElement }): ReactElement {

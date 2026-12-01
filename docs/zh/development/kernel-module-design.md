@@ -107,10 +107,10 @@
 
 ### module_param
 
-契约冻结的参数名称与默认值不变。当前共 10 个（`fw_main.c`）：
-`fw_ban_time`、`state_file`、`fw_max_bans_per_second`、`fw_max_rate_entries`、
-`fw_max_ban_entries`、`fw_max_whitelist_entries`、`fw_max_local_ips`、
-`fw_static_threshold`、`fw_dynamic_threshold`、`fw_ddos_detection`。
+契约冻结的参数名称与默认值不变。当前共 11 个（`fw_main.c`）：
+`fw_ban_time`、`state_file`、`state_save_interval`、`fw_max_bans_per_second`、
+`fw_max_rate_entries`、`fw_max_ban_entries`、`fw_max_whitelist_entries`、
+`fw_max_local_ips`、`fw_static_threshold`、`fw_dynamic_threshold`、`fw_ddos_detection`。
 
 新增参数只允许追加，不得改既有名称。
 取值与 sysfs 权限表见[内核模块](../architecture/kernel-module.md)「模块参数」。

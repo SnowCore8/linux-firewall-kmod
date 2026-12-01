@@ -3,13 +3,13 @@ import {
   App,
   Button,
   Card,
+  DatePicker,
   Descriptions,
   Flex,
   Form,
   InputNumber,
   Switch,
   Tag,
-  TimePicker,
   Typography,
   type FormInstance,
 } from 'antd'
@@ -137,21 +137,20 @@ function errText(err: unknown, fallback: string): string {
   return err instanceof Error && err.message ? err.message : fallback
 }
 
-/** "HH:mm" 字符串 → Dayjs（今天日期 + 该时分）；空/非法一律 null。不依赖任何 dayjs 插件。 */
-function parseHHmm(value: string | null): Dayjs | null {
+/**
+ * clear_logs_at 是**日志历史过滤起点**的 ISO 时间戳（后端 GET /logs 的 since），
+ * 不是「每日清理时刻」——后端没有按时刻清理日志的调度器。解析失败按空值处理。
+ */
+function parseClearLogsAt(value: string | null): Dayjs | null {
   if (!value) return null
-  const m = /^(\d{1,2}):(\d{2})$/.exec(value.trim())
-  if (!m) return null
-  const hour = Number(m[1])
-  const minute = Number(m[2])
-  if (hour > 23 || minute > 59) return null
-  return dayjs().hour(hour).minute(minute).second(0).millisecond(0)
+  const parsed = dayjs(value)
+  return parsed.isValid() ? parsed : null
 }
 
-/** 把任意来源的时间串归一成规范 "HH:mm"（用于差分时两侧同口径比较）；空/非法 → null。 */
-function normalizeHHmm(value: string | null): string | null {
-  const parsed = parseHHmm(value)
-  return parsed ? parsed.format('HH:mm') : null
+/** 把任意来源的时间串归一成后端接受的本地格式（无时区后缀，按本地时区解释）。 */
+function normalizeClearLogsAt(value: string | null): string | null {
+  const parsed = parseClearLogsAt(value)
+  return parsed ? parsed.format('YYYY-MM-DDTHH:mm:ss') : null
 }
 
 /** 配置快照 → 表单值。 */
@@ -175,7 +174,7 @@ function configToForm(cfg: WebuiConfigResponse): SettingsFormValues {
     max_whitelist_entries: cfg.max_whitelist_entries,
     max_rate_entries: cfg.max_rate_entries,
     max_local_ip_cache: cfg.max_local_ip_cache,
-    clear_logs_at: parseHHmm(cfg.clear_logs_at),
+    clear_logs_at: parseClearLogsAt(cfg.clear_logs_at),
     // 功能开关
     risk_engine_enabled: cfg.risk_engine_enabled,
     threat_feeds_enabled: cfg.threat_feeds_enabled,
@@ -186,7 +185,7 @@ function configToForm(cfg: WebuiConfigResponse): SettingsFormValues {
 
 /**
  * 差分：只挑出与服务端快照 base 不同的字段，装进 UpdateConfigRequest。
- * 数值/布尔直接比；clear_logs_at 两侧都归一成 "HH:mm" 再比，避免格式差异造成伪脏。
+ * 数值/布尔直接比；clear_logs_at 两侧都归一成同一个本地 ISO 写法再比，避免格式差异造成伪脏。
  */
 function buildDiff(values: SettingsFormValues, base: WebuiConfigResponse): UpdateConfigRequest {
   const diff: UpdateConfigRequest = {}
@@ -196,10 +195,10 @@ function buildDiff(values: SettingsFormValues, base: WebuiConfigResponse): Updat
   for (const key of BOOL_FIELDS) {
     if (values[key] !== base[key]) diff[key] = values[key]
   }
-  const clearAt = values.clear_logs_at ? values.clear_logs_at.format('HH:mm') : null
+  const clearAt = values.clear_logs_at ? values.clear_logs_at.format('YYYY-MM-DDTHH:mm:ss') : null
   // 清空过滤要提交空串：后端用 *string 区分「字段缺席」与「显式取消」，JSON null 与缺席
   // 同义，会被当成「不修改」，旧时间因此在回填后原样出现。
-  if (clearAt !== normalizeHHmm(base.clear_logs_at)) diff.clear_logs_at = clearAt ?? ''
+  if (clearAt !== normalizeClearLogsAt(base.clear_logs_at)) diff.clear_logs_at = clearAt ?? ''
   return diff
 }
 
@@ -618,14 +617,20 @@ export default function Settings() {
                   </div>
                 </Card>
 
-                <Card title="日志清理" size="small">
+                <Card title="日志过滤" size="small">
                   <Form.Item
                     name="clear_logs_at"
-                    label="每日日志清理时间"
-                    extra="每天到该时刻（HH:mm）清理历史日志；留空表示不按时间清理"
-                    style={{ maxWidth: 260, marginBottom: 0 }}
+                    label="历史日志过滤起点"
+                    extra="日志历史页只显示该时刻之后的行；留空表示不过滤。该值随配置持久化，重启后保留。"
+                    style={{ maxWidth: 320, marginBottom: 0 }}
                   >
-                    <TimePicker format="HH:mm" allowClear style={NUMBER_STYLE} placeholder="选择时间" />
+                    <DatePicker
+                      showTime
+                      allowClear
+                      format="YYYY-MM-DD HH:mm:ss"
+                      style={{ width: '100%' }}
+                      placeholder="选择时间"
+                    />
                   </Form.Item>
                 </Card>
 

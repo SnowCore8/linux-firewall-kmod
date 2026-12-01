@@ -576,17 +576,19 @@ graph TB
 |------|------|
 | 本机地址首次发现必须在注册钩子之前 | 消除「集合为空即判定非本机」的失败开放窗口。`fw_netdev_rebuild_local()` 返回负值时放弃注册钩子、整个模块放弃加载 |
 | 状态保存必须在全表清理之前 | `fw_state_save()` 要读封禁表与白名单表 |
+| 周期落盘在最终保存之前停 | `fw_state_periodic_stop()` 取消延迟工作并销毁队列，退出时的 `fw_state_save()` 因此是唯一写入者 |
 | netlink 最后销毁 | 前面每一步都可能推送事件；到期回调在 `rcu_read_unlock()` 之后仍会调 `fw_nl_send_*` |
 | `shutting_down` 双检 | 钩子入口与 `fw_ban_check()` 内各判一次；置位后热路径直接放行 |
 
 ### 模块参数
 
-10 个参数，`/sys/module/firewall/parameters/` 可查看（`fw_main.c`）：
+11 个参数，`/sys/module/firewall/parameters/` 可查看（`fw_main.c`）：
 
 | 参数 | 默认 | sysfs 权限 | 说明 |
 |------|------|-----------|------|
 | `fw_ban_time` | 600 | 0400 | 默认封禁时长（秒），范围 1..31536000 |
 | `state_file` | `/var/lib/firewall/state` | 0444 | 状态文件路径；内部变量名是 `fw_state_file` |
+| `state_save_interval` | 60 | 0644 | 有变更时状态快照的周期落盘间隔（秒，上限一天；0 表示只在卸载时保存） |
 | `fw_max_bans_per_second` | 200 | 0400 | 泛洪保护下每秒最大封禁添加次数 |
 | `fw_max_rate_entries` | 65536 | 0644 | 速率表条目上限，文档化范围 1024..262144 |
 | `fw_max_ban_entries` | 65535 | 0644 | 封禁表条目上限，到限拒绝并计 `ban_table_full_rejects` |
@@ -598,6 +600,24 @@ graph TB
 
 `fw_params_validate()` 拒绝 `fw_ban_time` 越界与任一容量参数为 0，返回 `-EINVAL`
 中止加载，不带着坏配置运行。
+
+### 状态文件
+
+`state_file` 是文本格式：`FW_STATE <ver>` 头、`BAN_*` / `WL_*` 行、`CRC32` 尾。
+封禁变更只置脏标记，`state_save_interval` 到了才写盘；卸载时无条件写一次。
+
+```
+FW_STATE 3
+BAN_V4 203.0.113.7/32 1767225600 600 sshd 失败次数超限
+WL_V4 198.51.100.0 24 eth0
+CRC32 1a2b3c4d
+```
+
+`ver == 3` 的封禁行是 `<ip>/<plen> <expire_unix> <duration_secs> <jail> <reason>`：
+`expire_unix` 为绝对到期时刻（0 表示永久），恢复时按真实经过时间扣减剩余时长；
+`duration_secs` 用于反推 `banned_at`。白名单行是 `<ip> <plen> <device>`。
+v1/v2 的「剩余秒数」形式仍可读，按加载时刻重新起算。CRC 不符、超出容量、
+读取不完整或超过 365 天的时长一律拒绝加载。
 
 这三个检测开关的**运行期**取值由守护进程通过 `SET_CONFIG` 的 `threshold_toggles`
 位改写（`fw_info.static_threshold_enabled` / `dynamic_threshold_enabled` /

@@ -163,3 +163,5 @@ export function NotificationCenter() {
     </Popover>
   )
 }
+
+export default NotificationCenter

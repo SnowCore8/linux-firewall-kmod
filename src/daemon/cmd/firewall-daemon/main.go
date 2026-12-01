@@ -266,17 +266,23 @@ func run(args []string) error {
 			// 判定层每行日志都要扣一次信誉分并立刻取分，直接查库会把入站主链路钉在磁盘上；
 			// 这里按 IP 折叠，与库自带的两个调度器共用同一条 stop 通道（关停时最后刷一次盘）。
 			facts = persist.NewFacts(db, persist.FactsOptions{
-				Logger:            logger,
-				RiskEngineEnabled: cfg.RiskEngine.Enabled,
-				RiskWeights:       cfg.RiskEngine.Weights,
-				RiskHalfLifeDays:  cfg.RiskEngine.HalfLifeDays,
+				Logger: logger,
+				// 引擎常驻：运行期开关由 RiskEnabled 决定是否记录。启动时关闭、之后在
+				// 面板打开也不需重启——构造期开关若为 false，PUT /config 的启用就没有
+				// 可作用的对象。
+				RiskEngineEnabled: true,
+				RiskEnabled: func() bool {
+					config.RLockConfig()
+					defer config.RUnlockConfig()
+					return cfg.RiskEngine.Enabled
+				},
+				RiskWeights:      cfg.RiskEngine.Weights,
+				RiskHalfLifeDays: cfg.RiskEngine.HalfLifeDays,
 			})
 			factsDone := facts.StartFlusher(dbStopCh)
-			// 风险向量衰减也是周期任务：7 天半衰期只在库里有调用者时才生效。未启用风险
-			// 引擎时向量表没有写入，不跑这条无谓的库操作（feature flag 语义）。
-			if cfg.RiskEngine.Enabled {
-				vectorDecayDone = db.StartRiskVectorDecayScheduler(0, dbStopCh)
-			}
+			// 衰减调度器同样常驻：开关关闭期间可能仍有上一次启用期留下的向量需要
+			// 按半衰期收敛，重新启用后读数才不会跳变。
+			vectorDecayDone = db.StartRiskVectorDecayScheduler(0, dbStopCh)
 			// 关停顺序：先停各调度器，再等所有后台任务结束，最后才关库。
 			// 这段 defer 在 db.Close 之后登记，LIFO 执行时排在它前面。
 			defer func() {
@@ -423,6 +429,10 @@ func run(args []string) error {
 	}
 	// 白名单下发：与封禁同一个内核客户端，但没有缓存/库要联动——白名单表在内核侧，
 	// 镜像由事件泵按内核回显重建，HTTP 只负责把规则发下去（见 http.KernelWhitelist）。
+	// 底账写库从事件泵 goroutine 上剥离：泵还要负责事件解码、镜像更新与三张表的
+	// 周期采样，而一次确认要写 3-4 条 SQL 加两次读，5 秒超时下最坏能把泵按在磁盘上
+	// 一整轮。队列满时丢弃统计而非阻塞执行面。
+	ledgerQueue := newBanLedgerQueue(logger, banSinkForDaemon.ConfirmBan)
 	whitelistSinkForDaemon := newWhitelistSink(kernelClient, logger)
 	// 配置下发出口：HTTP 的 PUT /config 与执行体的重载/回滚共用一个实例（同一个内核客户端），
 	// 两边投影出来的载荷逐字段相同，见 configSink。
@@ -439,12 +449,18 @@ func run(args []string) error {
 	jailEnabled := runtime.NewJailEnabledSource()
 
 	// 威胁情报源管理器：面板展示与判定层共用同一份内存缓存。
-	// 未启用或装配失败时为 nil：threat-feeds 三个 handler 按可空依赖口径应答
-	// 「服务不可用」，判定层退回纯本地窗口判定——都不阻断启动。
+	// 无论启动时总开关是否打开都装配（LiveEnabled 让它跟随 PUT /config）：否则
+	// 「关闭启动、面板再打开」永远没有管理器可启用。装配失败时为 nil：threat-feeds
+	// 三个 handler 按可空依赖口径应答「服务不可用」，判定层退回纯本地窗口判定。
 	var feedMgr *threatfeeds.FeedManager
-	if cfg.ThreatFeeds.Enabled {
+	if len(cfg.ThreatFeeds.Sources) > 0 {
 		feedCfg := threatfeeds.Config{
-			Enabled:          true,
+			Enabled: true,
+			LiveEnabled: func() bool {
+				config.RLockConfig()
+				defer config.RUnlockConfig()
+				return cfg.ThreatFeeds.Enabled
+			},
 			RefreshInterval:  time.Duration(cfg.ThreatFeeds.RefreshInterval) * time.Second,
 			HTTPTimeout:      time.Duration(cfg.ThreatFeeds.HTTPTimeout) * time.Second,
 			MaxRetries:       cfg.ThreatFeeds.MaxRetries,
@@ -524,6 +540,12 @@ func run(args []string) error {
 				KernelConfig: configSinkForDaemon,
 				Username:     cfg.MetricsUsername,
 				Password:     cfg.MetricsPassword,
+				// 每请求读取活配置：SIGHUP/热重载换凭据后立即生效，旧口令不再可用。
+				Credentials: func() (string, string) {
+					config.RLockConfig()
+					defer config.RUnlockConfig()
+					return cfg.MetricsUsername, cfg.MetricsPassword
+				},
 				// 进程级唯一的认证失败账本：契约的锁定窗口不区分来源 IP，所以整进程一份。
 				Lockout:          http.NewAuthLockout(),
 				GetCurrentConfig: func() *config.Config { return &cfg },
@@ -656,8 +678,9 @@ func run(args []string) error {
 					pushProtectedPorts(true)
 				}
 			},
-			// 底账延迟到内核确认之后：拒绝路径不再留下从未生效的封禁。
-			OnBanConfirmed: banSinkForDaemon.ConfirmBan,
+			// 底账延迟到内核确认之后：拒绝路径不再留下从未生效的 封禁。
+			// 确认回调只入队，写库在独立的 ban-ledger 协程上完成。
+			OnBanConfirmed: ledgerQueue.Enqueue,
 			OnBanRejected:  banSinkForDaemon.DiscardPending,
 		})
 		if err != nil {
@@ -669,12 +692,34 @@ func run(args []string) error {
 			// 链路问题（超时、模块刚重载）不走这条路，交给泵按周期重试。
 			return err
 		} else {
+			// 新 SSE 连接在 connected 后立刻收到四域当前载荷：重连不再等下一次变更，
+			// 面板不会在上线瞬间显示上一个进程/上一刻的旧值。
+			if sseBroker != nil {
+				sseBroker.SetSnapshotProvider(pump.SnapshotFrames)
+			}
 			pumpToken := runtime.NewShutdown()
+			// 底账写库：独立协程，关停时先把已入队的确认排空再退出。
+			// 先于事件泵登记：关停按登记逆序，泵（上游）必须先停，
+			// 否则泵在退出路径上入队的确认会落在一个已经停掉的队列里。
+			ledgerToken := runtime.NewShutdown()
+			sup.Spawn("ban-ledger", ledgerToken, func() { ledgerQueue.Run(ledgerToken) })
 			sup.Spawn("kernel-event-pump", pumpToken, func() { pump.Run(pumpToken) })
+			// SSE 周期推送：事件路径只在变动时才发帧，长期无变动的域永远等不到下一次
+			// 推送。节拍取 webui.sse_push_interval（1-60 秒的活配置），逐拍重读，
+			// 所以 PUT /config 改完不需要重启。
+			pushToken := runtime.NewShutdown()
+			sup.Spawn("sse-periodic-push", pushToken, func() {
+				runSSEPush(pushToken, pump, logger, func() time.Duration {
+					config.RLockConfig()
+					defer config.RUnlockConfig()
+					return time.Duration(cfg.Webui.SSEPushInterval) * time.Second
+				})
+			})
 			logger.Info("内核事件泵已启动",
 				"sample", kernel.SampleInterval.String(),
 				"reconcile", kernel.ReconcileInterval.String(),
 				"register", kernel.RegisterInterval.String(),
+				"sse_push", cfg.Webui.SSEPushInterval,
 			)
 		}
 	} else {
@@ -953,16 +998,138 @@ type banSink struct {
 	noteBan func(netip.Addr)
 
 	// pending 保存「已下发、等内核 BanStateChange 确认」的底账；确认后才写库，
-	// 内核 CmdResult 拒绝时直接丢弃。
-	pendingMu sync.Mutex
-	pending   map[string]bans.BanInfo
+	// 内核 CmdResult 拒绝时直接丢弃。pendingAt 记录登记时刻：确认事件丢失时不能让
+	// 这张表随攻击面无限增长（超过 pendingLedgerTTL 的登记在下一次插入时清理）。
+	pendingMu      sync.Mutex
+	pending        map[string]bans.BanInfo
+	pendingAt      map[string]time.Time
+	pendingSweepAt time.Time
+}
+
+const (
+	// pendingLedgerTTL 是「已下发、未确认」底账的最长保留时间。
+	//
+	// 正常确认是毫秒级；留下 10 分钟是给事件队列极端拥塞的余量。超过仍无确认说明
+	// BanStateChange 已丢失，保留它既不会再有确认，也会让同 IP 的下一次封禁误用
+	// 旧的计划时长。
+	pendingLedgerTTL = 10 * time.Minute
+	// pendingLedgerSweepInterval 是清理节拍（在插入路径上惰性触发）。
+	pendingLedgerSweepInterval = time.Minute
+)
+
+// banLedgerQueueSize 是底账队列的容量。
+//
+// 命中内核确认的封禁在 DDoS 场景下成批到达，几秒内上千笔是正常量；2048 给出足够
+// 的削峰深度，而每条只占一个 BanInfo 加一个布尔，内存可以忽略。
+const banLedgerQueueSize = 2048
+
+// ledgerDrainLimit 是关停时最多补写的条数。
+//
+// 关停等的是「别丢已确认的账」，不是「把队列写空」：每条确认都是数次磁盘操作，无限
+// 排空会把 systemd 的停止超时拖爆。超出上限的条目丢弃并计数，与运行期满队列同口径。
+const ledgerDrainLimit = 256
+
+// banLedgerQueue 把底账写库从事件泵 goroutine 上剥离。
+//
+// 事件泵是单个 goroutine：事件解码、镜像更新、三张表的周期采样都在它身上。底账写库
+// 一次是 3-4 条 SQLite 写（含一个短事务）加两次读，任何一条撞上 busy_timeout 都会把
+// 泵按住五秒，采样、心跳与解封判定全部顺延。确认回调因此只做入队，写库交给独立协程。
+//
+// 队列满时丢弃并计数：底账是统计用途，丢几笔远好过让执行面失联（与 Router 事件队列
+// 满即丢同一取舍）。
+type banLedgerQueue struct {
+	ch      chan ledgerJob
+	logger  *slog.Logger
+	write   func(bans.BanInfo, bool)
+	dropped atomic.Uint64
+}
+
+// ledgerJob 是一次待写库的确认：info 是事件回显，isNew 区分新增与续期（见 ConfirmBan）。
+type ledgerJob struct {
+	info  bans.BanInfo
+	isNew bool
+}
+
+func newBanLedgerQueue(logger *slog.Logger, write func(bans.BanInfo, bool)) *banLedgerQueue {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &banLedgerQueue{
+		ch:     make(chan ledgerJob, banLedgerQueueSize),
+		logger: logger,
+		write:  write,
+	}
+}
+
+// Enqueue 非阻塞地登记一笔确认；队列满时丢弃并计数。
+func (q *banLedgerQueue) Enqueue(info bans.BanInfo, isNew bool) {
+	select {
+	case q.ch <- ledgerJob{info: info, isNew: isNew}:
+	default:
+		if n := q.dropped.Add(1); n == 1 || n%1000 == 0 {
+			q.logger.Warn("底账队列已满，丢弃确认", "dropped", n, "capacity", banLedgerQueueSize)
+		}
+	}
+}
+
+// Run 串行消费队列直到 stop；收到关停后先排空有限条再退出。
+func (q *banLedgerQueue) Run(stop *runtime.Shutdown) {
+	for {
+		select {
+		case <-stop.Done():
+			q.drain()
+			return
+		case job := <-q.ch:
+			q.write(job.info, job.isNew)
+		}
+	}
+}
+
+// drain 在关停时补写队列里剩余的确认，上限 ledgerDrainLimit。
+func (q *banLedgerQueue) drain() {
+	for i := 0; i < ledgerDrainLimit; i++ {
+		select {
+		case job := <-q.ch:
+			q.write(job.info, job.isNew)
+		default:
+			return
+		}
+	}
+	if remaining := len(q.ch); remaining > 0 {
+		q.logger.Warn("关停时底账队列未排空，剩余条目丢弃", "remaining", remaining)
+	}
+}
+
+// runSSEPush 按给定节拍推送四个域的当前载荷。
+//
+// 事件的推送点是「有变化」；没有变化时面板只能靠 REST 首屏，本地读数就会停在上一次
+// 变更。这个循环补上周期节拍，间隔逐拍重读活配置（webui.sse_push_interval，已由
+// 配置层限定 1-60），改完不需要重启。取到 0（热重载中途的零值）时退回默认 5 秒，
+// 避免把循环变成忙等。
+func runSSEPush(stop *runtime.Shutdown, pump *kernel.EventPump, logger *slog.Logger, interval func() time.Duration) {
+	for {
+		wait := interval()
+		if wait <= 0 {
+			wait = 5 * time.Second
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-stop.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+			pump.PublishSnapshot("周期推送")
+			logger.Debug("SSE 周期推送", "interval", wait.String())
+		}
+	}
 }
 
 func newBanSink(client *kernel.Client, logger *slog.Logger, db *persist.DB, rq *persist.RetryQueue) *banSink {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &banSink{client: client, cache: bans.GlobalCache(), logger: logger, db: db, retryQueue: rq, pending: make(map[string]bans.BanInfo)}
+	return &banSink{client: client, cache: bans.GlobalCache(), logger: logger, db: db, retryQueue: rq,
+		pending: make(map[string]bans.BanInfo), pendingAt: make(map[string]time.Time)}
 }
 
 // InsertPending 见 runtime.BanSink：原子地占位并挂上「等待内核确认」标记。
@@ -981,13 +1148,37 @@ func (s *banSink) InsertPending(info bans.BanInfo) bool {
 		return false
 	}
 	key := canonicalBanKey(info.IP)
+	now := time.Now()
 	s.pendingMu.Lock()
 	if s.pending == nil {
 		s.pending = make(map[string]bans.BanInfo)
 	}
+	if s.pendingAt == nil {
+		s.pendingAt = make(map[string]time.Time)
+	}
+	s.sweepPendingLocked(now)
 	s.pending[key] = info
+	s.pendingAt[key] = now
 	s.pendingMu.Unlock()
 	return true
+}
+
+// sweepPendingLocked 清理超时未确认的底账登记；调用方必须持有 pendingMu。
+//
+// 惰性清理（按节拍在插入路径触发）而不是单独起协程：这张表只在封禁下发时增长，
+// 插入时的清理足以给它封顶。内核确认丢失（事件队列溢出）的条目在这里被放弃——
+// 保留它不会等来确认，反而会让同 IP 的下一次封禁误用旧的计划时长。
+func (s *banSink) sweepPendingLocked(now time.Time) {
+	if !s.pendingSweepAt.IsZero() && now.Sub(s.pendingSweepAt) < pendingLedgerSweepInterval {
+		return
+	}
+	s.pendingSweepAt = now
+	for key, at := range s.pendingAt {
+		if now.Sub(at) >= pendingLedgerTTL {
+			delete(s.pending, key)
+			delete(s.pendingAt, key)
+		}
+	}
 }
 
 // recordBanLedger 写一次封禁底账：事件 → 历史 → 信誉。DB 未装配时什么也不做。
@@ -1070,22 +1261,31 @@ func (s *banSink) RollbackInsert(ip string) {
 
 // ConfirmBan 在内核确认封禁后写底账与信誉缓存。
 //
-// 只有 InsertPending 登记的 IP 会命中：procfs/内核侧自发封禁没有登记，事件到达时
-// 这里是空操作；同一 IP 的重复 BanStateChange 也因登记已摘除而不会重复记账。
-func (s *banSink) ConfirmBan(ip string) {
-	key := canonicalBanKey(ip)
+// 三种来源分开处理：
+//   - pending 命中：daemon 自己下发的封禁，按登记时的计划时长/归属记账；
+//   - pending 未命中且 isNew：内核自决（DDoS）或 procfs 手工新增的封禁，按事件
+//     回显记账——不记的话趋势、复发与信誉统计会系统性少计这部分；
+//   - isNew=false：续期或重复回显，不重复记账。
+func (s *banSink) ConfirmBan(info bans.BanInfo, isNew bool) {
+	key := canonicalBanKey(info.IP)
 	s.pendingMu.Lock()
-	info, ok := s.pending[key]
+	planned, ok := s.pending[key]
 	if ok {
 		delete(s.pending, key)
+		delete(s.pendingAt, key)
 	}
 	s.pendingMu.Unlock()
+
+	ledger := planned
 	if !ok {
-		return
+		if !isNew {
+			return
+		}
+		ledger = info
 	}
-	s.recordBanLedger(info)
+	s.recordBanLedger(ledger)
 	if s.noteBan != nil {
-		if addr, err := netip.ParseAddr(info.IP); err == nil {
+		if addr, err := netip.ParseAddr(ledger.IP); err == nil {
 			s.noteBan(addr)
 		}
 	}
@@ -1096,6 +1296,7 @@ func (s *banSink) DiscardPending(ip string) {
 	key := canonicalBanKey(ip)
 	s.pendingMu.Lock()
 	delete(s.pending, key)
+	delete(s.pendingAt, key)
 	s.pendingMu.Unlock()
 }
 

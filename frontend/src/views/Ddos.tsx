@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { Alert, Button, Flex, Tabs, Tag, Typography, type TableColumnsType } from 'antd'
 import {
   AlertOutlined,
@@ -9,7 +9,7 @@ import {
   SplitCellsOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons'
-import type { EChartsOption } from 'echarts-for-react'
+import type { EChartsCoreOption } from 'echarts/core'
 import { PageHeader } from '../components/PageHeader.tsx'
 import { StatCard } from '../components/StatCard.tsx'
 import { ChartCard } from '../components/ChartCard.tsx'
@@ -138,7 +138,7 @@ function SectionHeading({ title, description }: { title: string; description?: s
 interface ChartFrameProps<T> {
   title: ReactNode
   query: UseAsyncResult<T>
-  option: EChartsOption
+  option: EChartsCoreOption
   empty: boolean
   emptyText?: string
   height?: number
@@ -196,6 +196,9 @@ function ProtocolBreakdown({ record }: { record: RateResponse }) {
 
 export default function Ddos() {
   const realtimeState = useSseState()
+  // AntD Tabs 首次激活后默认保留挂载：不把活动 Tab 传下去，访问过的分区会全部常驻
+  // 轮询。active 为 false 时各分区停表并中断在途请求，回到该 Tab 时再立即补取。
+  const [activeKey, setActiveKey] = useState('rates')
 
   return (
     <>
@@ -206,13 +209,14 @@ export default function Ddos() {
         realtimeState={realtimeState}
       />
       <Tabs
-        defaultActiveKey="rates"
+        activeKey={activeKey}
+        onChange={setActiveKey}
         className="fw-fade-in"
         items={[
-          { key: 'rates', label: '实时速率', children: <RatesSection /> },
-          { key: 'distribution', label: '流量分布', children: <DistributionSection /> },
-          { key: 'anomaly', label: '异常检测', children: <AnomalySection /> },
-          { key: 'scan', label: '扫描探测', children: <ScanSection /> },
+          { key: 'rates', label: '实时速率', children: <RatesSection active={activeKey === 'rates'} /> },
+          { key: 'distribution', label: '流量分布', children: <DistributionSection active={activeKey === 'distribution'} /> },
+          { key: 'anomaly', label: '异常检测', children: <AnomalySection active={activeKey === 'anomaly'} /> },
+          { key: 'scan', label: '扫描探测', children: <ScanSection active={activeKey === 'scan'} /> },
         ]}
       />
     </>
@@ -223,7 +227,7 @@ export default function Ddos() {
 // 分区一：实时速率
 // ---------------------------------------------------------------------------
 
-function RatesSection() {
+function RatesSection({ active }: { active: boolean }) {
   const base = useChartBase()
   const ratesDomain = useSseDomain('rates')
 
@@ -232,10 +236,15 @@ function RatesSection() {
     sseSeq: ratesDomain.seq,
     rest: getCurrentRates,
     refreshInterval: RATES_POLL_MS,
+    enabled: active,
   })
-  const windows = useAsync((signal) => getRateWindows(signal), { refreshInterval: RATES_POLL_MS })
+  const windows = useAsync((signal) => getRateWindows(signal), {
+    refreshInterval: RATES_POLL_MS,
+    enabled: active,
+  })
   const history = useAsync((signal) => getRatesHistory(HISTORY_LIMIT, signal), {
     refreshInterval: HISTORY_POLL_MS,
+    enabled: active,
   })
 
   useRefreshSignal(() => {
@@ -439,15 +448,28 @@ function RatesSection() {
 // 分区二：流量分布
 // ---------------------------------------------------------------------------
 
-function DistributionSection() {
+function DistributionSection({ active }: { active: boolean }) {
   const base = useChartBase()
   const packetSizes = useAsync((signal) => getPacketSizes(signal), {
     refreshInterval: DIST_POLL_MS,
+    enabled: active,
   })
-  const ttl = useAsync((signal) => getTtlDistribution(signal), { refreshInterval: DIST_POLL_MS })
-  const udpPorts = useAsync((signal) => getUdpPorts(signal), { refreshInterval: DIST_POLL_MS })
-  const icmpTypes = useAsync((signal) => getIcmpTypes(signal), { refreshInterval: DIST_POLL_MS })
-  const fragments = useAsync((signal) => getIpFragments(signal), { refreshInterval: DIST_POLL_MS })
+  const ttl = useAsync((signal) => getTtlDistribution(signal), {
+    refreshInterval: DIST_POLL_MS,
+    enabled: active,
+  })
+  const udpPorts = useAsync((signal) => getUdpPorts(signal), {
+    refreshInterval: DIST_POLL_MS,
+    enabled: active,
+  })
+  const icmpTypes = useAsync((signal) => getIcmpTypes(signal), {
+    refreshInterval: DIST_POLL_MS,
+    enabled: active,
+  })
+  const fragments = useAsync((signal) => getIpFragments(signal), {
+    refreshInterval: DIST_POLL_MS,
+    enabled: active,
+  })
 
   useRefreshSignal(() => {
     packetSizes.refetch()
@@ -611,9 +633,12 @@ function DistributionSection() {
 // 分区三：异常检测
 // ---------------------------------------------------------------------------
 
-function AnomalySection() {
+function AnomalySection({ active }: { active: boolean }) {
   const base = useChartBase()
-  const anomalies = useAsync((signal) => getAnomalies(signal), { refreshInterval: DIST_POLL_MS })
+  const anomalies = useAsync((signal) => getAnomalies(signal), {
+    refreshInterval: DIST_POLL_MS,
+    enabled: active,
+  })
 
   useRefreshSignal(() => anomalies.refetch())
 
@@ -787,11 +812,18 @@ function AnomalySection() {
 // 分区四：扫描探测
 // ---------------------------------------------------------------------------
 
-function ScanSection() {
-  const scanners = useAsync((signal) => getPortScanners(signal), { refreshInterval: SCAN_POLL_MS })
-  const probes = useAsync((signal) => getServiceProbes(signal), { refreshInterval: SCAN_POLL_MS })
+function ScanSection({ active }: { active: boolean }) {
+  const scanners = useAsync((signal) => getPortScanners(signal), {
+    refreshInterval: SCAN_POLL_MS,
+    enabled: active,
+  })
+  const probes = useAsync((signal) => getServiceProbes(signal), {
+    refreshInterval: SCAN_POLL_MS,
+    enabled: active,
+  })
   const collaborative = useAsync((signal) => getCollaborativeAttacks(signal), {
     refreshInterval: SCAN_POLL_MS,
+    enabled: active,
   })
 
   useRefreshSignal(() => {

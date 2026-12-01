@@ -37,7 +37,10 @@ export function ErrorState({ error, onRetry, compact = false }: ErrorStateProps)
   if (!error) return null
   const meta = KIND_META[error.kind]
   const message = error.message || meta.fallback
-  const showRetry = meta.retryable && !!onRetry
+  // 业务码不等于「不可重试」：50002/50003 的 HTTP 状态是 5xx（历史库查询失败、
+  // 内核通道不可用等依赖问题），重试是有意义的；40004 这类 4xx 才是改完再试。
+  const serverSideFailure = error.kind === 'business' && error.status >= 500
+  const showRetry = (meta.retryable || serverSideFailure) && !!onRetry
 
   if (compact) {
     return (

@@ -263,10 +263,12 @@ func collectLogWindow(path string, filter logFilter, totalLines, start, n uint64
 // 接入名额、握手帧、心跳与 503 全部由 streamSSE 统一处理（与 `/api/v2/events` 同一套
 // 语义、各自独立的上限），这里只负责「把文件末尾之后的新行写成 log 帧」。
 //
-// 文件在 attach 回调内打开：streamSSE 有三条早退路径（Flusher 断言失败、关停中、名额满）
-// 在 attach 之前就 return，若提前打开文件会导致 fd 泄漏。把打开推迟到 attach 内，虽然
-// 文件打开失败时已写过 200 响应头、无法再改 503，但这种情况罕见且客户端会因无数据而
-// 超时断开，比泄漏 fd 直到耗尽进程配额要好。
+// 文件存在性在进入 streamSSE 之前**预检**一次并立即关闭：文件缺失、被换成符号链接
+// 或非普通文件时能在写响应头之前回契约声明的 50003，而不是先 200 再给一条空流
+// （面板会按连接错误反复重连）。真正跟随用的 fd 仍在 attach 回调内打开——streamSSE
+// 有三条早退路径（Flusher 断言失败、关停中、名额满）在 attach 之前就 return，提前
+// 持有 fd 会在这些路径上泄漏。预检与 attach 之间的窗口由 attach 内的 O_NOFOLLOW
+// 打开兜住，失败仍只影响极少数连接。
 func (h *APIHandlers) StreamLogs(w http.ResponseWriter, r *http.Request) {
 	logFile := ""
 	if h.logFilePath != nil {
@@ -275,6 +277,13 @@ func (h *APIHandlers) StreamLogs(w http.ResponseWriter, r *http.Request) {
 	if logFile == "" {
 		WriteServiceUnavailable(w, "日志文件未配置")
 		return
+	}
+	if f, err := openLogFileNoFollow(logFile); err != nil {
+		h.server.logger.Warn("日志流打开文件失败", "path", logFile, "error", err)
+		WriteServiceUnavailable(w, "日志文件不可用")
+		return
+	} else {
+		_ = f.Close()
 	}
 
 	level := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("level")))

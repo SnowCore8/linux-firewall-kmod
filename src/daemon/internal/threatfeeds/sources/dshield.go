@@ -1,11 +1,16 @@
 package sources
 
 import (
+	"strconv"
 	"strings"
 	"time"
 )
 
 // parseTSV 解析 TSV 格式（Tab 分隔），用于 DShield 等。
+//
+// DShield block.txt 的列是 `start\tend\tprefixlen\t…`：只取第一列会把 /24 退化成
+// 单个 /32，条目覆盖面缩小 256 倍。第三列是合法前缀长度时按网段建条目，否则退回
+// 单地址（格式变化时宁可按原样解析，也不整源丢弃）。
 func parseTSV(data []byte, source, category string, confidence float64, expiresAt time.Time) ([]FeedEntry, error) {
 	sink := newEntrySink(source)
 	rejected := 0
@@ -26,6 +31,11 @@ func parseTSV(data []byte, source, category string, confidence float64, expiresA
 		ipStr := strings.TrimSpace(fields[0])
 		if ipStr == "" {
 			return
+		}
+		if len(fields) >= 3 {
+			if bits, err := strconv.Atoi(strings.TrimSpace(fields[2])); err == nil && bits >= 0 && bits <= 32 {
+				ipStr = ipStr + "/" + strconv.Itoa(bits)
+			}
 		}
 
 		entry, ok, bad := parseFeedEntry(ipStr, source, category, confidence, expiresAt)

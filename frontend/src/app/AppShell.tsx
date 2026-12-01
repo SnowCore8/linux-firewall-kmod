@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Suspense, lazy, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Button, Drawer, Dropdown, Flex, Layout, Menu, Tooltip, Typography, type MenuProps } from 'antd'
 import {
   BulbFilled,
@@ -13,6 +13,7 @@ import {
   UserOutlined,
 } from '@ant-design/icons'
 import { Outlet, useLocation, useNavigate } from 'react-router-dom'
+import { prefetchRoute } from './router.tsx'
 import { NAV_GROUPS, NAV_ITEMS } from './nav.ts'
 import { useTheme } from '../providers/ThemeProvider.tsx'
 import { useAuth } from '../providers/AuthProvider.tsx'
@@ -24,8 +25,8 @@ import { usePersistentState } from '../hooks/usePersistentState.ts'
 import { emitRefresh } from '../lib/appEvents.ts'
 import { threatLabel, threatRank } from '../theme/tokens.ts'
 import { LiveRealtimeBadge } from '../components/state/RealtimeBadge.tsx'
-import { NotificationCenter } from '../components/NotificationCenter.tsx'
-import { CommandPalette } from '../components/CommandPalette.tsx'
+const NotificationCenter = lazy(() => import('../components/NotificationCenter.tsx'))
+const CommandPalette = lazy(() => import('../components/CommandPalette.tsx'))
 import { ErrorBoundary } from '../providers/ErrorBoundary.tsx'
 import { LoadingState } from '../components/state/LoadingState.tsx'
 import type { SseConnectionState } from '../hooks/useSse.ts'
@@ -123,6 +124,7 @@ export default function AppShell() {
             icon: <Icon />,
             label: item.label,
             title: item.label,
+            onMouseEnter: () => prefetchRoute(item.path),
           }
         }),
       })),
@@ -314,7 +316,9 @@ export default function AppShell() {
                 aria-label="切换密度"
               />
             </Tooltip>
-            <NotificationCenter />
+            <Suspense fallback={null}>
+              <NotificationCenter />
+            </Suspense>
             <Dropdown menu={{ items: userMenu }} placement="bottomRight" trigger={['click']}>
               <Button type="text" icon={<UserOutlined />} aria-label="账户菜单" />
             </Dropdown>
@@ -323,7 +327,9 @@ export default function AppShell() {
 
         <Content style={{ overflowX: 'hidden' }}>
           <div className="fw-app-content">
-            <ErrorBoundary key={location.pathname}>
+            {/* 以 NAV 顶层路径为 key：/analysis 与其深链（/analysis/ip/:ip）共用同一页面实例，
+                否则点开一个 IP 详情会把整页卸载重挂，Tab 与已加载数据全部重置。 */}
+            <ErrorBoundary key={location.pathname.split('/')[1] || 'root'}>
               <LoadingBoundary>
                 <Outlet />
               </LoadingBoundary>
@@ -332,7 +338,9 @@ export default function AppShell() {
         </Content>
       </Layout>
 
-      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} onRefresh={emitRefresh} />
+      <Suspense fallback={null}>
+        <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} onRefresh={emitRefresh} />
+      </Suspense>
       <ThreatWatch />
     </Layout>
   )

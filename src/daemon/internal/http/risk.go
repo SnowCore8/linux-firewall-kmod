@@ -6,15 +6,30 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/snowcore8/linux-firewall-kmod/daemon/internal/config"
 	"github.com/snowcore8/linux-firewall-kmod/daemon/internal/httpcontract"
 	"github.com/snowcore8/linux-firewall-kmod/daemon/internal/persist"
 )
+
+// riskEngineEnabled 在读锁内取功能开关。
+//
+// cfg 是组合根持有的活配置：SIGHUP/热重载在写锁内整份替换，PUT /config 也改这一段。
+// 不加锁直接读字段与写侧并发就是数据竞争（-race 只在有并发用例时才暴露）。
+func (h *APIHandlers) riskEngineEnabled() bool {
+	cfg := h.currentConfig()
+	if cfg == nil {
+		return false
+	}
+	config.RLockConfig()
+	defer config.RUnlockConfig()
+	return cfg.RiskEngine.Enabled
+}
 
 // RiskVectors 处理 GET /api/v2/risk/vectors/:ip
 //
 // 返回指定 IP 的多维风险向量。仅在 risk_engine.enabled=true 时可用。
 func (h *APIHandlers) RiskVectors(w http.ResponseWriter, r *http.Request) {
-	if cfg := h.currentConfig(); cfg == nil || !cfg.RiskEngine.Enabled {
+	if !h.riskEngineEnabled() {
 		WriteServiceUnavailable(w, "risk engine is disabled")
 		return
 	}
@@ -70,7 +85,7 @@ func (h *APIHandlers) RiskVectors(w http.ResponseWriter, r *http.Request) {
 // 返回所有 IP 的风险向量列表（按总风险降序，最多 100 条）。total 是表内全集条数，
 // 不是本次返回的条数。
 func (h *APIHandlers) ListRiskVectors(w http.ResponseWriter, r *http.Request) {
-	if cfg := h.currentConfig(); cfg == nil || !cfg.RiskEngine.Enabled {
+	if !h.riskEngineEnabled() {
 		WriteServiceUnavailable(w, "risk engine is disabled")
 		return
 	}
@@ -133,7 +148,7 @@ func (h *APIHandlers) ListRiskVectors(w http.ResponseWriter, r *http.Request) {
 // 分页下推到 SQL：读侧只取一页，不再把该 IP 的整段历史读进内存再截断。total 是
 // 该 IP 的全部事件数（过滤条件之后的全集），不是本次返回的条数。
 func (h *APIHandlers) RiskEvents(w http.ResponseWriter, r *http.Request) {
-	if cfg := h.currentConfig(); cfg == nil || !cfg.RiskEngine.Enabled {
+	if !h.riskEngineEnabled() {
 		WriteServiceUnavailable(w, "risk engine is disabled")
 		return
 	}

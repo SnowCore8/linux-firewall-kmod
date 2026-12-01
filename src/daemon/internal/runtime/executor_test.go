@@ -998,3 +998,42 @@ func TestSharedFileGlobalCountersAddedOnce(t *testing.T) {
 		t.Fatalf("jail 级计数应各累加一次，实得 %d 次", got)
 	}
 }
+
+// 路径长期不是普通文件（符号链接/FIFO）时不能无限每秒重试：超过上限后移出待重挂集合，
+// 否则轮询被永久钉在 1 秒并反复刷「跳过符号链接」告警。
+func TestPendingReaddGivesUpAfterPersistentFailure(t *testing.T) {
+	dir := tempLogDir(t)
+	defer os.RemoveAll(dir)
+	logPath := filepath.Join(dir, "auth.log")
+	writeFile(t, logPath, "")
+
+	ex := fixture(t, logPath, "pending-readd-giveup", &fakeStats{}, nil)
+	defer ex.Close()
+
+	clean := ingest.CleanPath(logPath)
+	id, _, _, ok := ex.entryForPath(logPath)
+	if !ok {
+		t.Fatal("初始应监视该日志")
+	}
+	ex.dropSource(id)
+	ex.markPendingReadd(clean)
+
+	target := filepath.Join(dir, "real.log")
+	writeFile(t, target, "")
+	if err := os.Remove(logPath); err != nil {
+		t.Fatalf("删除日志失败: %v", err)
+	}
+	if err := os.Symlink(target, logPath); err != nil {
+		t.Fatalf("建符号链接失败: %v", err)
+	}
+
+	for i := 0; i < pendingReaddMaxFailures; i++ {
+		ex.retryPendingReadd()
+	}
+	if _, waiting := ex.pendingReadd[clean]; waiting {
+		t.Fatalf("连续 %d 次重挂失败后仍留在待重挂集合", pendingReaddMaxFailures)
+	}
+	if ex.registry.ContainsPath(logPath) {
+		t.Fatal("符号链接不应被挂上")
+	}
+}

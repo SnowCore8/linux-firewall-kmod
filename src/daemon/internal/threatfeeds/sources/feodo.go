@@ -1,12 +1,17 @@
 package sources
 
 import (
+	"encoding/csv"
 	"strings"
 	"time"
 )
 
 // parseCSV 解析 CSV 格式，用于 Feodo Tracker 等。
 // Feodo 格式：First seen,IP address,Port,Domain,Malware,Status
+//
+// 真实文件是带引号的 CSV（`"162.243.103.246"`，CRLF），不能按逗号硬切：引号会留在
+// 字段里，netip 解析必然失败，整源被当成坏数据熔断。逐行交给 encoding/csv 解引号；
+// LazyQuotes 容忍个别畸形行，FieldsPerRecord=-1 不要求各行列数一致。
 func parseCSV(data []byte, source, category string, confidence float64, expiresAt time.Time) ([]FeedEntry, error) {
 	sink := newEntrySink(source)
 	rejected := 0
@@ -24,8 +29,11 @@ func parseCSV(data []byte, source, category string, confidence float64, expiresA
 			return
 		}
 
-		fields := strings.Split(line, ",")
-		if len(fields) < 2 {
+		reader := csv.NewReader(strings.NewReader(line))
+		reader.FieldsPerRecord = -1
+		reader.LazyQuotes = true
+		fields, err := reader.Read()
+		if err != nil || len(fields) < 2 {
 			return
 		}
 
