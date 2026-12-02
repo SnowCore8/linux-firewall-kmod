@@ -16,17 +16,13 @@ type RiskVectorRow struct {
 	UpdatedAt   int64 `json:"updated_at"`
 }
 
-// GetRiskVector 查询指定 IP 的当前风险向量。
+// scanRiskVectorRow 读一行向量快照。
 //
-// 返回 nil 表示该 IP 无记录（风险为 0）。
-func (db *DB) GetRiskVector(ip string) (*RiskVectorRow, error) {
+// 参数取 interface 而不是 *sql.Rows：单行查询（QueryRow）与批量查询（collectRows）
+// 共用同一份列顺序，加了列只改这里，不用担心某一处忘同步而把 failure 读成 ban。
+func scanRiskVectorRow(rows interface{ Scan(dest ...any) error }) (RiskVectorRow, error) {
 	var row RiskVectorRow
-	err := db.reader().QueryRow(
-		`SELECT ip, failure, ban, scan, bruteforce, ddos, geo, cluster, last_event_at, updated_at
-		 FROM ip_risk_vectors
-		 WHERE ip = ?`,
-		ip,
-	).Scan(
+	if err := rows.Scan(
 		&row.IP,
 		&row.Vector.Failure,
 		&row.Vector.Ban,
@@ -37,7 +33,22 @@ func (db *DB) GetRiskVector(ip string) (*RiskVectorRow, error) {
 		&row.Vector.Cluster,
 		&row.LastEventAt,
 		&row.UpdatedAt,
-	)
+	); err != nil {
+		return RiskVectorRow{}, err
+	}
+	return row, nil
+}
+
+// GetRiskVector 查询指定 IP 的当前风险向量。
+//
+// 返回 nil 表示该 IP 无记录（风险为 0）。
+func (db *DB) GetRiskVector(ip string) (*RiskVectorRow, error) {
+	row, err := scanRiskVectorRow(db.reader().QueryRow(
+		`SELECT ip, failure, ban, scan, bruteforce, ddos, geo, cluster, last_event_at, updated_at
+		 FROM ip_risk_vectors
+		 WHERE ip = ?`,
+		ip,
+	))
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil
@@ -246,31 +257,8 @@ func (db *DB) GetAllRiskVectors(limit int) ([]RiskVectorRow, error) {
 	if err != nil {
 		return nil, fmt.Errorf("query all risk_vectors: %w", err)
 	}
-	defer rows.Close()
 
-	var result []RiskVectorRow
-	for rows.Next() {
-		var row RiskVectorRow
-		if err := rows.Scan(
-			&row.IP,
-			&row.Vector.Failure,
-			&row.Vector.Ban,
-			&row.Vector.Scan,
-			&row.Vector.Bruteforce,
-			&row.Vector.DDoS,
-			&row.Vector.Geo,
-			&row.Vector.Cluster,
-			&row.LastEventAt,
-			&row.UpdatedAt,
-		); err != nil {
-			return nil, fmt.Errorf("scan risk_vector: %w", err)
-		}
-		result = append(result, row)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate risk_vectors: %w", err)
-	}
-	return result, nil
+	return collectRows(rows, "risk_vectors", func() (RiskVectorRow, error) { return scanRiskVectorRow(rows) })
 }
 
 // CountRiskVectors 返回风险向量表的总行数（与 GetAllRiskVectors 的筛选条件一致：
@@ -304,29 +292,6 @@ func (db *DB) GetHighRiskIPs(threshold float64, limit int) ([]RiskVectorRow, err
 	if err != nil {
 		return nil, fmt.Errorf("query high risk IPs: %w", err)
 	}
-	defer rows.Close()
 
-	var result []RiskVectorRow
-	for rows.Next() {
-		var row RiskVectorRow
-		if err := rows.Scan(
-			&row.IP,
-			&row.Vector.Failure,
-			&row.Vector.Ban,
-			&row.Vector.Scan,
-			&row.Vector.Bruteforce,
-			&row.Vector.DDoS,
-			&row.Vector.Geo,
-			&row.Vector.Cluster,
-			&row.LastEventAt,
-			&row.UpdatedAt,
-		); err != nil {
-			return nil, fmt.Errorf("scan risk_vector: %w", err)
-		}
-		result = append(result, row)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate risk_vectors: %w", err)
-	}
-	return result, nil
+	return collectRows(rows, "risk_vectors", func() (RiskVectorRow, error) { return scanRiskVectorRow(rows) })
 }

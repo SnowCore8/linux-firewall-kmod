@@ -163,20 +163,8 @@ func (db *DB) GetAllReputations() ([]IPReputation, error) {
 	if err != nil {
 		return nil, fmt.Errorf("query all reputations: %w", err)
 	}
-	defer rows.Close()
 
-	var reps []IPReputation
-	for rows.Next() {
-		rep, err := scanReputation(rows)
-		if err != nil {
-			return nil, fmt.Errorf("scan reputation: %w", err)
-		}
-		reps = append(reps, rep)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate reputations: %w", err)
-	}
-	return reps, nil
+	return collectRows(rows, "reputations", func() (IPReputation, error) { return scanReputation(rows) })
 }
 
 func (db *DB) GetLowReputationIPs(threshold int, limit int) ([]IPReputation, error) {
@@ -194,20 +182,8 @@ func (db *DB) GetLowReputationIPs(threshold int, limit int) ([]IPReputation, err
 	if err != nil {
 		return nil, fmt.Errorf("query low reputation IPs: %w", err)
 	}
-	defer rows.Close()
 
-	var reps []IPReputation
-	for rows.Next() {
-		rep, err := scanReputation(rows)
-		if err != nil {
-			return nil, fmt.Errorf("scan reputation: %w", err)
-		}
-		reps = append(reps, rep)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate reputations: %w", err)
-	}
-	return reps, nil
+	return collectRows(rows, "reputations", func() (IPReputation, error) { return scanReputation(rows) })
 }
 
 func (db *DB) DeleteIPReputation(ip string) error {

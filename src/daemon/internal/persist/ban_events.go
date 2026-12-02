@@ -91,26 +91,20 @@ func (db *DB) BanDurationSamples(limit int) ([]BanEvent, error) {
 	if err != nil {
 		return nil, fmt.Errorf("query ban durations: %w", err)
 	}
-	defer rows.Close()
 
-	var out []BanEvent
-	for rows.Next() {
+	return collectRows(rows, "ban durations", func() (BanEvent, error) {
 		var isPermanent int
 		var duration sql.NullInt64
 		if err := rows.Scan(&isPermanent, &duration); err != nil {
-			return nil, fmt.Errorf("scan ban duration: %w", err)
+			return BanEvent{}, err
 		}
 		e := BanEvent{IsPermanent: isPermanent != 0}
 		if duration.Valid {
 			v := duration.Int64
 			e.DurationSecs = &v
 		}
-		out = append(out, e)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate ban durations: %w", err)
-	}
-	return out, nil
+		return e, nil
+	})
 }
 
 // BanLevelRow 是「某地址在某一个封禁等级上的一次封禁」的读数。
@@ -137,24 +131,18 @@ func (db *DB) GetBanLevelRows() ([]BanLevelRow, error) {
 	if err != nil {
 		return nil, fmt.Errorf("query ban level rows: %w", err)
 	}
-	defer rows.Close()
 
-	var out []BanLevelRow
-	for rows.Next() {
+	return collectRows(rows, "ban level rows", func() (BanLevelRow, error) {
 		var (
 			r           BanLevelRow
 			isPermanent int
 		)
 		if err := rows.Scan(&r.IP, &r.BanCount, &isPermanent); err != nil {
-			return nil, fmt.Errorf("scan ban level row: %w", err)
+			return r, err
 		}
 		r.IsPermanent = isPermanent != 0
-		out = append(out, r)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate ban level rows: %w", err)
-	}
-	return out, nil
+		return r, nil
+	})
 }
 
 // JailBanStats 是某个 jail 在时间窗内的封禁聚合。
@@ -189,20 +177,14 @@ func (db *DB) BanJailStatsSince(since int64) ([]JailBanStats, error) {
 	if err != nil {
 		return nil, fmt.Errorf("query ban jail stats since %d: %w", since, err)
 	}
-	defer rows.Close()
 
-	var out []JailBanStats
-	for rows.Next() {
+	return collectRows(rows, "ban jail stats", func() (JailBanStats, error) {
 		var s JailBanStats
 		if err := rows.Scan(&s.JailName, &s.TotalBans, &s.UniqueIPs, &s.RecidivistIPs, &s.LastBannedAt); err != nil {
-			return nil, fmt.Errorf("scan ban jail stats: %w", err)
+			return s, err
 		}
-		out = append(out, s)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate ban jail stats: %w", err)
-	}
-	return out, nil
+		return s, nil
+	})
 }
 
 // JailDurationStats 是某个 jail 在时间窗内的复发间隔聚合。
@@ -259,20 +241,14 @@ func (db *DB) BanDurationStatsSince(since int64) ([]JailDurationStats, error) {
 	if err != nil {
 		return nil, fmt.Errorf("query ban duration stats since %d: %w", since, err)
 	}
-	defer rows.Close()
 
-	var out []JailDurationStats
-	for rows.Next() {
+	return collectRows(rows, "ban duration stats", func() (JailDurationStats, error) {
 		var s JailDurationStats
 		if err := rows.Scan(&s.JailName, &s.MedianInterval, &s.RecidivistCount); err != nil {
-			return nil, fmt.Errorf("scan ban duration stats: %w", err)
+			return s, err
 		}
-		out = append(out, s)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate ban duration stats: %w", err)
-	}
-	return out, nil
+		return s, nil
+	})
 }
 
 // IPBanAggregate 是单个地址在时间窗内的封禁聚合。
@@ -297,20 +273,14 @@ func (db *DB) BanAggregatesByIPSince(since int64) ([]IPBanAggregate, error) {
 	if err != nil {
 		return nil, fmt.Errorf("query ban aggregates by ip since %d: %w", since, err)
 	}
-	defer rows.Close()
 
-	var out []IPBanAggregate
-	for rows.Next() {
+	return collectRows(rows, "ban aggregates by ip", func() (IPBanAggregate, error) {
 		var a IPBanAggregate
 		if err := rows.Scan(&a.IP, &a.Bans, &a.LastBannedAt); err != nil {
-			return nil, fmt.Errorf("scan ban aggregate by ip: %w", err)
+			return a, err
 		}
-		out = append(out, a)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate ban aggregates by ip: %w", err)
-	}
-	return out, nil
+		return a, nil
+	})
 }
 
 // IPBanIntervalStats 是单个地址的封禁间隔读数（全历史，由保留期兜住表的大小）。
@@ -380,28 +350,22 @@ func (db *DB) GetIPBanIntervalStats() ([]IPBanIntervalStats, error) {
 	if err != nil {
 		return nil, fmt.Errorf("query ip ban interval stats: %w", err)
 	}
-	defer rows.Close()
 
-	var out []IPBanIntervalStats
-	for rows.Next() {
+	return collectRows(rows, "ip ban interval stats", func() (IPBanIntervalStats, error) {
 		var (
 			s     IPBanIntervalStats
 			avgSq float64
 		)
 		if err := rows.Scan(&s.IP, &s.JailName, &s.EventCount, &s.LastBannedAt,
 			&s.MedianInterval, &s.AvgInterval, &avgSq); err != nil {
-			return nil, fmt.Errorf("scan ip ban interval stats: %w", err)
+			return s, err
 		}
 		// 单遍算法（E[x²] − E[x]²）在常数序列上可能得到极小的负数，钳到 0。
 		if variance := avgSq - s.AvgInterval*s.AvgInterval; variance > 0 {
 			s.StdDev = math.Sqrt(variance)
 		}
-		out = append(out, s)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate ip ban interval stats: %w", err)
-	}
-	return out, nil
+		return s, nil
+	})
 }
 
 // JailBanWindowCounts 是某个 jail 在最近 24 小时、前一日同一段与最近 7 天的封禁量。
@@ -433,20 +397,14 @@ func (db *DB) GetJailBanWindowCounts(now int64) ([]JailBanWindowCounts, error) {
 	if err != nil {
 		return nil, fmt.Errorf("query jail ban window counts: %w", err)
 	}
-	defer rows.Close()
 
-	var out []JailBanWindowCounts
-	for rows.Next() {
+	return collectRows(rows, "jail ban window counts", func() (JailBanWindowCounts, error) {
 		var c JailBanWindowCounts
 		if err := rows.Scan(&c.JailName, &c.Bans24h, &c.BansPrev24h, &c.Bans7d); err != nil {
-			return nil, fmt.Errorf("scan jail ban window counts: %w", err)
+			return c, err
 		}
-		out = append(out, c)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate jail ban window counts: %w", err)
-	}
-	return out, nil
+		return c, nil
+	})
 }
 
 // JailBanRecord 是协同检测需要的最小事件形状：时间、地址、jail。
@@ -546,20 +504,8 @@ func (db *DB) GetBanEvents(limit int) ([]BanEvent, error) {
 	if err != nil {
 		return nil, fmt.Errorf("query ban_events: %w", err)
 	}
-	defer rows.Close()
 
-	var events []BanEvent
-	for rows.Next() {
-		e, err := scanBanEvent(rows)
-		if err != nil {
-			return nil, fmt.Errorf("scan ban_event: %w", err)
-		}
-		events = append(events, e)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate ban_events: %w", err)
-	}
-	return events, nil
+	return collectRows(rows, "ban_events", func() (BanEvent, error) { return scanBanEvent(rows) })
 }
 
 func (db *DB) GetBanEventsByIP(ip string, limit int) ([]BanEvent, error) {
@@ -577,20 +523,8 @@ func (db *DB) GetBanEventsByIP(ip string, limit int) ([]BanEvent, error) {
 	if err != nil {
 		return nil, fmt.Errorf("query ban_events by IP: %w", err)
 	}
-	defer rows.Close()
 
-	var events []BanEvent
-	for rows.Next() {
-		e, err := scanBanEvent(rows)
-		if err != nil {
-			return nil, fmt.Errorf("scan ban_event: %w", err)
-		}
-		events = append(events, e)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate ban_events: %w", err)
-	}
-	return events, nil
+	return collectRows(rows, "ban_events", func() (BanEvent, error) { return scanBanEvent(rows) })
 }
 
 func (db *DB) GetBanEventsByJail(jailName string, limit int) ([]BanEvent, error) {
@@ -608,20 +542,8 @@ func (db *DB) GetBanEventsByJail(jailName string, limit int) ([]BanEvent, error)
 	if err != nil {
 		return nil, fmt.Errorf("query ban_events by jail: %w", err)
 	}
-	defer rows.Close()
 
-	var events []BanEvent
-	for rows.Next() {
-		e, err := scanBanEvent(rows)
-		if err != nil {
-			return nil, fmt.Errorf("scan ban_event: %w", err)
-		}
-		events = append(events, e)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate ban_events: %w", err)
-	}
-	return events, nil
+	return collectRows(rows, "ban_events", func() (BanEvent, error) { return scanBanEvent(rows) })
 }
 
 func (db *DB) CountBanEventsSince(since time.Time) (int, error) {
@@ -669,22 +591,16 @@ func (db *DB) GetTopRecidivists(limit int) ([]BanEvent, error) {
 	if err != nil {
 		return nil, fmt.Errorf("query top recidivists: %w", err)
 	}
-	defer rows.Close()
 
-	var events []BanEvent
-	for rows.Next() {
+	return collectRows(rows, "recidivists", func() (BanEvent, error) {
 		var e BanEvent
 		var isPermanent int
 		if err := rows.Scan(&e.IP, &e.JailName, &e.BannedAt, &e.BanCount, &isPermanent, &e.CreatedAt); err != nil {
-			return nil, fmt.Errorf("scan recidivist: %w", err)
+			return e, err
 		}
 		e.IsPermanent = isPermanent != 0
-		events = append(events, e)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate recidivists: %w", err)
-	}
-	return events, nil
+		return e, nil
+	})
 }
 
 func boolToInt(b bool) int {
