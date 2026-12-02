@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/snowcore8/linux-firewall-kmod/daemon/internal/config"
+	"github.com/snowcore8/linux-firewall-kmod/daemon/internal/netguard"
 )
 
 // HTTPClient 封装了带超时和重试的 HTTP 请求。
@@ -95,8 +96,8 @@ func dialTargets(host string, ips []net.IPAddr, port string) ([]string, error) {
 		if !ok {
 			continue
 		}
-		if isPrivateAddr(addr) {
-			return nil, fmt.Errorf("DNS resolved to private address %s, refusing connection (SSRF protection)", ip.IP)
+		if !netguard.IsGlobalAddr(addr) {
+			return nil, fmt.Errorf("DNS resolved to non-public address %s, refusing connection (SSRF protection)", ip.IP)
 		}
 		targets = append(targets, net.JoinHostPort(addr.Unmap().String(), port))
 	}
@@ -114,36 +115,8 @@ func validateURL(u *url.URL) error {
 	return config.ValidateThreatFeedURL(u.String())
 }
 
-// nonPublicPrefixes 列出标准库分类未覆盖、但同样不能作为 SSRF 目标的网段。
-//
-// 100.64.0.0/10 是运营商级 NAT，192.0.0.0/24 是 IETF 协议分配段，198.18.0.0/15 是
-// 基准测试段，240.0.0.0/4 是保留段（含有限广播 255.255.255.255）：它们都不是可路由的
-// 公网单播地址，连过去只会打到内网设备或本机协议栈。
-var nonPublicPrefixes = []netip.Prefix{
-	netip.MustParsePrefix("100.64.0.0/10"),
-	netip.MustParsePrefix("192.0.0.0/24"),
-	netip.MustParsePrefix("198.18.0.0/15"),
-	netip.MustParsePrefix("240.0.0.0/4"),
-}
-
-// isNonPublicPrefix 报告 addr 是否落在上述保留/特殊用途网段内。
-func isNonPublicPrefix(addr netip.Addr) bool {
-	for _, prefix := range nonPublicPrefixes {
-		if prefix.Contains(addr) {
-			return true
-		}
-	}
-	return false
-}
-
-// isPrivateAddr 检查 IP 是否为不可作为公网目标的地址。
-func isPrivateAddr(addr netip.Addr) bool {
-	// ::ffff:10.0.0.1 这类 IPv4-mapped 地址按 IPv4 判定，否则内网 IPv4 会绕过检查。
-	addr = addr.Unmap()
-	return addr.IsUnspecified() || addr.IsLoopback() || addr.IsPrivate() ||
-		addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() ||
-		isNonPublicPrefix(addr)
-}
+// 目标地址是否可拨号由 netguard.IsGlobalAddr 判定：网段表只有一份，避免这里收紧、
+// 别处没跟上。文档/测试段在该档位放行——它们不可路由，连不上，不构成 SSRF 风险。
 
 // Fetch 从指定 URL 拉取数据，带重试逻辑。
 func (c *HTTPClient) Fetch(ctx context.Context, urlStr string) ([]byte, error) {

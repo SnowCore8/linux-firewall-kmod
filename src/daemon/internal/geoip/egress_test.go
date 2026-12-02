@@ -119,54 +119,5 @@ func TestDetectEgressSkipsNonPublicKeys(t *testing.T) {
 	}
 }
 
-// TestIsPublicEgressAddrReservedPrefixes 覆盖标准库分类漏掉的保留/特殊用途网段边界。
-func TestIsPublicEgressAddrReservedPrefixes(t *testing.T) {
-	tests := []struct {
-		addr string
-		want bool
-	}{
-		{"0.0.0.0", false},
-		{"0.1.2.3", false},
-		{"0.255.255.255", false},
-		{"100.63.255.255", true},
-		{"100.64.0.0", false},
-		{"100.127.255.255", false},
-		{"100.128.0.0", true},
-		{"192.0.0.255", false},
-		{"192.0.1.0", true},
-		{"192.0.2.0", false},
-		{"192.0.2.255", false},
-		{"192.0.3.0", true},
-		{"192.88.99.0", false},
-		{"198.17.255.255", true},
-		{"198.51.100.0", false},
-		{"198.51.100.255", false},
-		{"198.51.101.0", true},
-		{"198.18.0.0", false},
-		{"198.19.255.255", false},
-		{"198.20.0.0", true},
-		{"203.0.113.0", false},
-		{"203.0.113.255", false},
-		{"203.0.114.0", true},
-		{"223.255.255.255", true},
-		{"239.255.255.255", false},
-		{"240.0.0.0", false},
-		{"255.255.255.254", false},
-		{"255.255.255.255", false},
-		{"8.8.8.8", true},
-		{"1.1.1.1", true},
-		{"2606:4700:4700::1111", true},
-		{"2001:db8::1", false},
-		{"2001:db9::1", true},
-		{"100::1", false},
-		{"2001:2::1", false},
-		{"::ffff:100.64.0.1", false},
-		{"::ffff:192.0.0.1", false},
-	}
-	for _, tt := range tests {
-		addr := netip.MustParseAddr(tt.addr)
-		if got := isPublicEgressAddr(addr); got != tt.want {
-			t.Errorf("isPublicEgressAddr(%s) = %v，想要 %v", tt.addr, got, tt.want)
-		}
-	}
-}
+// 保留/特殊用途网段的判定已迁到 internal/netguard（netguard_test.go）：
+// 探测结果现在复用 netguard.IsGlobalAddrOutsideTesting，本包不再维护网段表。

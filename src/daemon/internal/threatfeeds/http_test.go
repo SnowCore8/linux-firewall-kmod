@@ -2,7 +2,6 @@ package threatfeeds
 
 import (
 	"net"
-	"net/netip"
 	"net/url"
 	"strings"
 	"testing"
@@ -68,40 +67,8 @@ func TestDialTargetsMappedIPv4KeepsPort(t *testing.T) {
 	}
 }
 
-// TestIsPrivateAddrReservedPrefixes 覆盖标准库分类漏掉的保留/特殊用途网段边界。
-//
-// 100.64/10 运营商级 NAT、192.0.0.0/24 协议分配、198.18/15 基准测试、240/4 保留段
-// 都不是可路由的公网单播地址，连过去只会打到内网或本机协议栈。
-func TestIsPrivateAddrReservedPrefixes(t *testing.T) {
-	tests := []struct {
-		addr string
-		want bool
-	}{
-		{"100.63.255.255", false},
-		{"100.64.0.0", true},
-		{"100.127.255.255", true},
-		{"100.128.0.0", false},
-		{"192.0.0.255", true},
-		{"192.0.1.0", false},
-		{"198.17.255.255", false},
-		{"198.18.0.0", true},
-		{"198.19.255.255", true},
-		{"198.20.0.0", false},
-		{"223.255.255.255", false},
-		{"224.0.0.1", true},
-		{"240.0.0.0", true},
-		{"255.255.255.255", true},
-		{"8.8.8.8", false},
-		{"::ffff:100.64.0.1", true},
-		{"::ffff:192.0.0.1", true},
-	}
-	for _, tt := range tests {
-		addr := netip.MustParseAddr(tt.addr)
-		if got := isPrivateAddr(addr); got != tt.want {
-			t.Errorf("isPrivateAddr(%s) = %v，想要 %v", tt.addr, got, tt.want)
-		}
-	}
-}
+// 保留/特殊用途网段的判定已迁到 internal/netguard（netguard_test.go）：
+// dialTargets 现在复用 netguard.IsGlobalAddr，网段表不再由本包维护。
 
 // TestValidateURLRejectsNonWhitelistedTargets 钉住拉取期与配置期同一判据：
 // http 与非白名单域名都必须被拒，且白名单域名必须放行。

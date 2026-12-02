@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/snowcore8/linux-firewall-kmod/daemon/internal/netguard"
 )
 
 // FeedEntry 是一条情报记录。
@@ -71,66 +73,11 @@ const (
 	minIPv6PrefixBits = 16
 )
 
-// nonGlobalPrefixes 是「不可能出现在公网情报源里」的保留网段。
-//
-// 聚合型源（FireHOL Level 1、IPsum）确实会带 RFC1918、回环、链路本地等噪声；这些
-// 前缀一旦进入缓存，受监视日志里的内网来源（LAN SSH、反代）会被当作已知恶意源直封，
-// 而本地决定的内网 +3 阈值与失败窗口全部被绕过。文档/基准段（192.0.2.0/24 等）不在
-// 拒绝之列：它们不可能承载真实流量，封了也无副作用。
-var nonGlobalPrefixes = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"),      // 本网络
-	netip.MustParsePrefix("10.0.0.0/8"),     // RFC1918
-	netip.MustParsePrefix("100.64.0.0/10"),  // 运营商级 NAT
-	netip.MustParsePrefix("127.0.0.0/8"),    // 环回
-	netip.MustParsePrefix("169.254.0.0/16"), // 链路本地（含云 metadata）
-	netip.MustParsePrefix("172.16.0.0/12"),  // RFC1918
-	netip.MustParsePrefix("192.168.0.0/16"), // RFC1918
-	netip.MustParsePrefix("224.0.0.0/4"),    // 组播
-	netip.MustParsePrefix("240.0.0.0/4"),    // 保留（含有限广播）
-	netip.MustParsePrefix("::/128"),         // 未指定
-	netip.MustParsePrefix("::1/128"),        // 环回
-	netip.MustParsePrefix("fc00::/7"),       // 唯一本地
-	netip.MustParsePrefix("fe80::/10"),      // 链路本地
-	netip.MustParsePrefix("ff00::/8"),       // 组播
-}
-
-// overlapsNonGlobal 报告前缀是否与任一保留网段重叠（同族比较，跨族返回 false）。
-func overlapsNonGlobal(prefix netip.Prefix) bool {
-	for _, reserved := range nonGlobalPrefixes {
-		if prefix.Overlaps(reserved) {
-			return true
-		}
-	}
-	return false
-}
-
-// normalizePrefix 把 IPv4-mapped IPv6 前缀归一成 IPv4 前缀。
-//
-// 归一必须发生在长度与未指定判断之前：`::ffff:0.0.0.0/96` 的地址本身不是
-// 未指定地址，但去掉映射前缀后就是 0.0.0.0/0；若不先 Unmap，它能以 /96 通过
-// IPv6 长度下限，缓存再把它归一成 0.0.0.0/0 命中任意 IPv4。
-//
-// ok=false 表示前缀无效，或映射长度不足 /96（无法对应任何 IPv4 网段）。
-func normalizePrefix(prefix netip.Prefix) (netip.Prefix, bool) {
-	if !prefix.IsValid() {
-		return netip.Prefix{}, false
-	}
-	if !prefix.Addr().Is4In6() {
-		return prefix, true
-	}
-	bits := prefix.Bits() - 96
-	if bits < 0 {
-		return netip.Prefix{}, false
-	}
-	out := netip.PrefixFrom(prefix.Addr().Unmap(), bits)
-	if !out.IsValid() {
-		return netip.Prefix{}, false
-	}
-	return out, true
-}
+// 网段表、IPv4-mapped 归一与「是否公网」判定统一由 internal/netguard 提供：
+// 情报过滤、SSRF 目标校验、出口探测三处共用一份表，避免只收紧一处。
 
 // IsUsablePrefix 报告前缀是否符合情报条目规则：归一成 IPv4 后至少 /8、IPv6 至少
-// /16，且掩码后不是未指定网段。
+// /16，且掩码后不是未指定/保留网段。
 //
 // 缓存入口（threatfeeds/cache.go 的 Merge）也调用它做第二道防线，避免绕过适配器
 // 直接写入的坏网段进入索引。
@@ -138,22 +85,24 @@ func IsUsablePrefix(prefix netip.Prefix) bool {
 	return isUsablePrefix(prefix)
 }
 
-// isUsablePrefix 判断前缀是否足够窄、且不是未指定地址网段。
+// isUsablePrefix 判断前缀是否足够窄、且不与内网段重叠。
 //
-// 未指定地址按归一 + 掩码后判断，0.0.0.0/x 与 ::/x 的任何长度都算未指定，避免一条
-// 0.0.0.0/8 借「长度合规」命中 0.0.0.0/8 内的所有地址。
+// 聚合型源（FireHOL Level 1、IPsum）会带 RFC1918、回环、链路本地等噪声；这些前缀
+// 一旦进缓存，受监视日志里的内网来源（LAN SSH、反代）会被当作已知恶意源直封，本地
+// 判定链的内网阈值与失败窗口全被绕过。未指定网段与 IPv4-mapped 归一并交给
+// netguard.IsGlobalPrefix，避免这份判定与 SSRF/出口校验各走一套。
 func isUsablePrefix(prefix netip.Prefix) bool {
-	prefix, ok := normalizePrefix(prefix)
+	prefix, ok := netguard.NormalizePrefix(prefix)
 	if !ok {
 		return false
 	}
-	if prefix.Addr().IsUnspecified() || prefix.Masked().Addr().IsUnspecified() {
+	if !netguard.IsGlobalPrefix(prefix) {
 		return false
 	}
 	if prefix.Addr().Is4() {
-		return prefix.Bits() >= minIPv4PrefixBits && !overlapsNonGlobal(prefix)
+		return prefix.Bits() >= minIPv4PrefixBits
 	}
-	return prefix.Bits() >= minIPv6PrefixBits && !overlapsNonGlobal(prefix)
+	return prefix.Bits() >= minIPv6PrefixBits
 }
 
 // parseFeedEntry 把一行文本解析为情报条目，是所有源适配器共用的唯一入口。
@@ -178,7 +127,7 @@ func parseFeedEntry(text, source, category string, confidence float64, expiresAt
 	}
 	// 映射写法在入口就归一成 v4 形态，条目与缓存键、Lookup 的地址族保持一致。
 	// isUsablePrefix 已确认可归一，这里的 ok 必为 true。
-	normalized, _ := normalizePrefix(prefix)
+	normalized, _ := netguard.NormalizePrefix(prefix)
 	return FeedEntry{
 		IP:         normalized,
 		Source:     source,
