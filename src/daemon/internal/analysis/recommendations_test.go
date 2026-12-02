@@ -219,7 +219,7 @@ func TestPeriodicAttackerReportsNewestJail(t *testing.T) {
 		{ip: "203.0.50.1", jail: "sshd", at: now - 2400, count: 1},
 	})
 
-	findings, err := DetectPeriodicAttackers(db, 3, 20, 10000)
+	findings, err := DetectPeriodicAttackers(db, 3, 20)
 	if err != nil {
 		t.Fatalf("周期检测失败: %v", err)
 	}

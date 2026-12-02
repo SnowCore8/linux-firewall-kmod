@@ -38,6 +38,7 @@
 - **启动清理改走整表命令** - 租约确认后先发 `CLEAR_INTEL_BANS` 再按缓存重建，替掉看不见条目的 `pruneIntelBans`；清理早于下发闸门打开，否则并发清理会删掉刚下发、已被同步器记成「已生效」的条目，那批名单再也不会重发
 - **公网地址判定统一到 `internal/netguard`** - SSRF 目标校验、GeoIP 出口探测校验与情报条目前缀过滤原先各维护一份保留网段表，三份名单互不一致，收紧一处不会传导到另两处；现共用一份基础表，差异用 `IsGlobalAddr` / `IsGlobalAddrOutsideTesting` / `IsGlobalPrefix` 三个档位函数表达。SSRF 档位顺带补上 `0.0.0.0/8`：Linux 把它当「本网络」，连 0.x.x.x 会落到本机协议栈
 - **周期调度器收敛为 `runPeriodic`** - 过期清理、信誉恢复与风险向量衰减三个后台任务原先各复制一份 ticker/stop/done 循环；现共用 `persist.runPeriodic`，各自只保留周期动作本身，加抖动或错误退避时不再需要同步改三处
+- **移除分析检测的死参数 `eventLimit`** - `DetectPeriodicAttackers` / `DetectCollaborativeAttacks` 的间隔统计与滑窗早已改为 SQL 聚合与流式扫描，参数不再参与计算却仍留在签名里（调用方固定传 10000），读代码的人会误以为存在行数截断保护
 
 ### 文档
 - **前置拦截容量实测校准** - `docs/zh/configuration/threat-feeds.md` 补实测换算：单条 192 B、17.9 万条约 34 MB、内核插入 9.1 万条/秒、逐条撤销 2.3 秒；给出按名单规模选参数的对照表；提示 `CONFIG_SLAB_FREELIST_RANDOM` 下缓存名形如 `kmalloc-rnd-09-192`，按 `kmalloc-192` 精确匹配会漏；参数示例改为只调 `fw_max_ban_entries`（名单已不占泛洪闸门），`rate_per_sec` 上限改为 200000

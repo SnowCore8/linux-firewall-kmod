@@ -33,16 +33,13 @@ type PeriodicAttackFinding struct {
 }
 
 // DetectPeriodicAttackers 检测周期性攻击模式：同一 IP 在多个时间窗口重复触发封禁。
-func DetectPeriodicAttackers(db *persist.DB, minEvents int, limit int, eventLimit int) ([]PeriodicAttackFinding, error) {
+func DetectPeriodicAttackers(db *persist.DB, minEvents int, limit int) ([]PeriodicAttackFinding, error) {
 	if minEvents < 3 {
 		minEvents = 3
 	}
 	if limit <= 0 {
 		limit = 20
 	}
-	// eventLimit 保留在签名里供既有调用方使用；间隔统计已按地址在 SQL 内聚合，
-	// 不再需要用它截断事件行数。
-	_ = eventLimit
 
 	ipStats, err := db.GetIPBanIntervalStats()
 	if err != nil {
@@ -137,7 +134,7 @@ type CollaborativeAttackFinding struct {
 const MaxWindowIPs = 10
 
 // DetectCollaborativeAttacks 检测协同攻击：多个 IP 在时间窗口内针对同一目标发起攻击。
-func DetectCollaborativeAttacks(db *persist.DB, windowSeconds int, minIPs int, limit int, eventLimit int) ([]CollaborativeAttackFinding, error) {
+func DetectCollaborativeAttacks(db *persist.DB, windowSeconds int, minIPs int, limit int) ([]CollaborativeAttackFinding, error) {
 	if windowSeconds <= 0 {
 		windowSeconds = 300
 	}
@@ -147,9 +144,6 @@ func DetectCollaborativeAttacks(db *persist.DB, windowSeconds int, minIPs int, l
 	if limit <= 0 {
 		limit = 20
 	}
-	// eventLimit 保留在签名里供既有调用方使用；滑窗改为按 (jail, 时间) 排序流式扫描，
-	// 内存上界是「一个窗口内的事件数」，不再需要按行数截断输入。
-	_ = eventLimit
 
 	type candidateWindow struct {
 		start   int64

@@ -226,7 +226,7 @@ func (h *APIHandlers) getCollaborativeAttackCount() (uint32, error) {
 	if h.db == nil {
 		return 0, nil
 	}
-	findings, err := analysis.DetectCollaborativeAttacks(h.db, 300, 3, analysisCollaborativeLimit, 10000)
+	findings, err := analysis.DetectCollaborativeAttacks(h.db, 300, 3, analysisCollaborativeLimit)
 	if err != nil {
 		h.server.logger.Error("analysis: detect collaborative attacks", "error", err)
 		return 0, err
