@@ -81,7 +81,8 @@
     "响应 SseStreamStatus: 3 个字段",
     "响应 SseStatusResponse: 2 个字段",
     "响应 ThreatFeedResponse: 12 个字段",
-    "响应 ThreatFeedListResponse: 2 个字段",
+    "响应 ThreatFeedListResponse: 3 个字段",
+    "响应 ThreatFeedPreload: 9 个字段",
     "响应 ThreatFeedSyncResult: 4 个字段",
     "响应 AnalysisSummaryResponse: 7 个字段",
     "响应 AnalysisIpResponse: 6 个字段",
@@ -3247,6 +3248,54 @@
         },
         {
           "key": "total",
+          "type": "u32"
+        },
+        {
+          "key": "preload",
+          "type": "ThreatFeedPreload"
+        }
+      ]
+    },
+    "ThreatFeedPreload": {
+      "kind": "type",
+      "params": [],
+      "ts_name": "ThreatFeedPreload",
+      "inline": false,
+      "fields": [
+        {
+          "key": "enabled",
+          "type": "bool"
+        },
+        {
+          "key": "applied",
+          "type": "u32"
+        },
+        {
+          "key": "pending",
+          "type": "u32"
+        },
+        {
+          "key": "target",
+          "type": "u32"
+        },
+        {
+          "key": "max_entries",
+          "type": "u32"
+        },
+        {
+          "key": "added",
+          "type": "u64"
+        },
+        {
+          "key": "removed",
+          "type": "u64"
+        },
+        {
+          "key": "failed",
+          "type": "u64"
+        },
+        {
+          "key": "skipped",
           "type": "u32"
         }
       ]

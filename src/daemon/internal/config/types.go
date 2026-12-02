@@ -274,6 +274,26 @@ type ThreatFeedsConfig struct {
 	CooldownDuration uint32
 	// Sources 是配置的情报源列表。
 	Sources []ThreatFeedSourceConfig
+	// Preload 是情报名单前置拦截配置：把缓存里的名单下发到内核封禁表，命中流量在
+	// 连接阶段即被丢弃，而不是等日志行出现后才判。默认关闭。
+	Preload ThreatFeedsPreloadConfig
+}
+
+// ThreatFeedsPreloadConfig 是情报名单前置拦截配置。
+type ThreatFeedsPreloadConfig struct {
+	// Enabled 控制是否把名单下发到内核封禁表。
+	Enabled bool
+	// MaxEntries 是常驻内核的条目上限，默认 20000。内核封禁表默认容量 65535 条，
+	// 名单与真实封禁共用这张表，必须留出余量。
+	MaxEntries int
+	// MinConfidence 是允许下发的置信度下限，默认 0.8。
+	MinConfidence float64
+	// Sources 是允许下发的源名；为空表示所有启用源。
+	Sources []string
+	// DurationSecs 是下发时长；0 表示永久，名单移除时由同步器撤销。
+	DurationSecs uint32
+	// RatePerSec 是每秒下发条数，默认 100，必须低于内核 200 条/秒的泛洪闸门。
+	RatePerSec int
 }
 
 // ThreatFeedSourceConfig 是单个情报源的配置。
@@ -301,6 +321,12 @@ func DefaultThreatFeedsConfig() ThreatFeedsConfig {
 		MaxRetries:       3,
 		FailureThreshold: 3,
 		CooldownDuration: 3600, // 1 小时
+		Preload: ThreatFeedsPreloadConfig{
+			Enabled:       false, // 直接改现网封禁行为，需显式开启
+			MaxEntries:    20000,
+			MinConfidence: 0.8,
+			RatePerSec:    100,
+		},
 		Sources: []ThreatFeedSourceConfig{
 			{
 				Name:       "ipsum",

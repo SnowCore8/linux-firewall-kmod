@@ -1870,6 +1870,20 @@ type ThreatFeedResponse {
 type ThreatFeedListResponse {
   feeds: Vec<ThreatFeedResponse>
   total: u32
+  preload: ThreatFeedPreload
+}
+
+# 情报前置拦截的读数：下发了多少条到内核、还有多少在队列里、被预算截掉多少。
+type ThreatFeedPreload {
+  enabled: bool
+  applied: u32
+  pending: u32
+  target: u32
+  max_entries: u32
+  added: u64
+  removed: u64
+  failed: u64
+  skipped: u32
 }
 
 type ThreatFeedSyncResult {

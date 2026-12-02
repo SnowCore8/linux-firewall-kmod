@@ -228,7 +228,7 @@ key stats {
 limit bans {
   entries = 65535
   where = "src/kernel-module/fw_ban.c:fw_info.max_ban_entries"
-  note = "条目上限由模块参数 fw_max_ban_entries 控制（默认 65535），桶锁内原子检查，到限返回 -ENOSPC 并递增 ban_table_full_rejects；4096 是哈希桶数（FW_BAN_HASH_BITS），不是容量"
+  note = "条目上限由模块参数 fw_max_ban_entries 控制（默认 65535），桶锁内原子检查，到限返回 -ENOSPC 并递增 ban_table_full_rejects；65536 是哈希桶数（BAN_HASH_BITS），不是容量"
 }
 
 limit whitelist {

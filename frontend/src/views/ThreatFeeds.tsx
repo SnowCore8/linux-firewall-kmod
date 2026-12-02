@@ -17,6 +17,7 @@ import {
   CloudDownloadOutlined,
   DatabaseOutlined,
   ReloadOutlined,
+  SafetyCertificateOutlined,
   SyncOutlined,
   WarningOutlined,
 } from '@ant-design/icons'
@@ -531,6 +532,20 @@ export default function ThreatFeeds() {
               icon={WarningOutlined}
               tone={(stats?.errorCount ?? 0) > 0 ? 'danger' : 'default'}
               footer="最近一次同步报错的情报源"
+              loading={cardsLoading}
+            />
+            <StatCard
+              label="前置拦截"
+              value={
+                data?.preload.enabled ? formatNumber(data.preload.applied) : '未启用'
+              }
+              icon={SafetyCertificateOutlined}
+              tone={data?.preload.enabled ? 'success' : 'default'}
+              footer={
+                data?.preload.enabled
+                  ? `已下发内核 · 目标 ${formatNumber(data.preload.target)} · 队列 ${formatNumber(data.preload.pending)} · 截断 ${formatNumber(data.preload.skipped)}`
+                  : '名单未下发给内核（threat_feeds.preload.enabled）'
+              }
               loading={cardsLoading}
             />
           </div>

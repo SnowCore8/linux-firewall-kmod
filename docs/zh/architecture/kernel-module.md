@@ -162,7 +162,7 @@ rcu_read_unlock();
 
 | 表 | 结构 | 桶数 | 条目上限 |
 |----|------|------|---------|
-| 封禁表 | 按 `prefix_len` 分层桶表 + hlist + RCU | 全长层 4096；短前缀层每层 64 | `fw_max_ban_entries`（默认 65535） |
+| 封禁表 | 按 `prefix_len` 分层桶表 + hlist + RCU | 全长层 65536；短前缀层每层 64 | `fw_max_ban_entries`（默认 65535） |
 | 白名单 | 精确桶 + 子网链 | 64（`WHITELIST_HASH_BITS` = 6） | `fw_max_whitelist_entries`（默认 65535） |
 | 速率表 | hlist + RCU + per-CPU 槽 | 65536（`RATE_HASH_BITS` = 16） | `min(fw_max_rate_entries, FW_RATE_CPU_SLOTS)`，后者通常先到 |
 | 本机地址集合 | 开放寻址哈希集，线性探测 | 2 的幂 | 下界 `fw_max_local_ips`（默认 256），硬上界 2^16，按实际地址扩容 |
@@ -175,7 +175,7 @@ IPv4 与 IPv6 各一套表，按 `af` 选表头。
 
 ```c
 /* fw_types.h：v4 走 jhash_1word，v6 走 jhash，都带每引导随机种子 */
-#define BAN_HASH_BITS 12
+#define BAN_HASH_BITS 16
 #define BAN_HASH_SIZE (1 << BAN_HASH_BITS)
 
 static inline u32 fw_hash_addr(u8 af, const void *ip, int bits) {
@@ -199,7 +199,7 @@ static inline u32 fw_hash_addr(u8 af, const void *ip, int bits) {
 
 ```c
 /* fw_types.h：层下标即 prefix_len */
-#define BAN_HASH_BITS 12              /* 全长层 4096 桶 */
+#define BAN_HASH_BITS 16              /* 全长层 65536 桶，容量 30 万时链长约 5 */
 #define BAN_MAX_LAYERS 129            /* IPv6 最长 128，故 129 层 */
 #define BAN_SHORT_LAYER_BITS 6        /* 短前缀层每层 64 桶 */
 

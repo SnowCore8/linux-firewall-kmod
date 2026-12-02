@@ -111,6 +111,13 @@ func nativeUint32(b [4]byte) uint32 {
 	return binary.LittleEndian.Uint32(b[:])
 }
 
+// IntelReasonPrefix 是威胁情报前置名单条目的事件标记。
+//
+// 这类条目的数量可达数万，内核回显 reason 以它开头时，事件泵只丢弃事件，不进入
+// 活跃镜像、底账与 SSE：否则面板封禁列表会被名单条目淹没，统计也会失真。下发方
+// （threatfeeds.Preloader）必须用同一前缀生成 reason。
+const IntelReasonPrefix = "intel:"
+
 // BanInfo 是单条封禁的完整信息。
 type BanInfo struct {
 	// IP 是地址文本表示（IPv4 或 IPv6）。

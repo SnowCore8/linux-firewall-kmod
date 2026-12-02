@@ -74,7 +74,7 @@ graph TB
 
 | 参数 | 值 | 说明 |
 |------|-----|------|
-| 封禁表桶数 | 全长层 4096（`BAN_HASH_BITS` = 12）；短前缀层每层 64 | 桶数，不是容量 |
+| 封禁表桶数 | 全长层 65536（`BAN_HASH_BITS` = 16）；短前缀层每层 64 | 桶数，不是容量 |
 | 封禁表条目上限 | `fw_max_ban_entries`（默认 65535） | 到限拒绝新增并计 `ban_table_full_rejects` |
 | 白名单桶数 | 64（`WHITELIST_HASH_BITS` = 6） | 另有子网链 |
 | 白名单条目上限 | `fw_max_whitelist_entries`（默认 65535） | 插入前在桶锁内检查 |

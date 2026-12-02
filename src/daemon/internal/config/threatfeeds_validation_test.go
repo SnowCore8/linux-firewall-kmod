@@ -41,6 +41,38 @@ func TestApplyThreatFeedsValidation(t *testing.T) {
 			wantErr: "confidence",
 		},
 		{
+			name: "preload 下发速率越界被拒绝",
+			yaml: `threat_feeds:
+  preload:
+    rate_per_sec: 5001`,
+			wantErr: "threat_feeds.preload.rate_per_sec",
+		},
+		{
+			name: "preload 条目上限为零被拒绝",
+			yaml: `threat_feeds:
+  preload:
+    max_entries: 0`,
+			wantErr: "threat_feeds.preload.max_entries",
+		},
+		{
+			name: "preload 置信度越界被拒绝",
+			yaml: `threat_feeds:
+  preload:
+    min_confidence: 1.5`,
+			wantErr: "threat_feeds.preload.min_confidence",
+		},
+		{
+			name: "preload 合法取值被接受",
+			yaml: `threat_feeds:
+  preload:
+    enabled: true
+    max_entries: 5000
+    min_confidence: 0.85
+    rate_per_sec: 50
+    duration_secs: 0
+    sources: [ipsum, firehol_level1]`,
+		},
+		{
 			name: "合法取值被接受",
 			yaml: `threat_feeds:
   cooldown_duration: 3600

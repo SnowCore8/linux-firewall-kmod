@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/netip"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -235,6 +236,24 @@ func parseIPList(data []byte, source, category string, confidence float64, expir
 	return sink.finish(), nil
 }
 
+// ipsumConfidenceCountStep 是每个额外命中源带来的置信度增量。
+//
+// IPsum 每行是「IP\tCOUNT」，COUNT 为同时列出该地址的源数量（1–30+）。配置里的
+// confidence 是基数（默认 0.8，恰好是判定链路的直封线），再按 COUNT 加贡献：被更多
+// 源列出的地址更可信，前置名单在预算截断时据此保住质量最高的条目。上限 1.0，且不
+// 低于基数——判定链路只做「≥ 0.8」的布尔判断，派生不改变是否直封的结论。
+const ipsumConfidenceCountStep = 0.01
+
+func ipsumConfidence(base float64, count int) float64 {
+	if count <= 0 {
+		return base
+	}
+	if c := base + float64(count)*ipsumConfidenceCountStep; c < 1 {
+		return c
+	}
+	return 1
+}
+
 // IpsumSource 是 IPsum 情报源适配器。
 type IpsumSource struct {
 	url        string
@@ -267,14 +286,20 @@ func (s *IpsumSource) Parse(data []byte) ([]FeedEntry, error) {
 		if line == "" || strings.HasPrefix(line, "#") {
 			return
 		}
-		// ipsum 格式：IP\tCOUNT，取第一列
+		// ipsum 格式：IP\tCOUNT。COUNT 派生的置信度让预算按质量截断；
+		// 无 COUNT（纯 IP 行）时保持配置基数。
+		count := 0
 		if idx := strings.IndexByte(line, '\t'); idx >= 0 {
+			rest := strings.TrimSpace(line[idx+1:])
 			line = strings.TrimSpace(line[:idx])
+			if n, err := strconv.Atoi(rest); err == nil && n > 0 {
+				count = n
+			}
 		}
 		if line == "" {
 			return
 		}
-		entry, ok, bad := parseFeedEntry(line, s.Name(), s.category, s.confidence, expiresAt)
+		entry, ok, bad := parseFeedEntry(line, s.Name(), s.category, ipsumConfidence(s.confidence, count), expiresAt)
 		if bad {
 			rejected++
 		}

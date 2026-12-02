@@ -21,6 +21,14 @@ void fw_wl_exit(void);
 bool fw_wl_lookup(u8 af, const void *ip);
 
 /*
+ * 设备名标记。fw_netdev.c 的接口对账只清理「接口派生」条目：设备名非空且既非
+ * manual 也非 restored 的条目被视为接口自动维护，接口消失即删除。因此「不限定
+ * 设备」的条目必须落成 manual，不能写成 api 之类的占位串。
+ */
+#define FW_WL_DEV_MANUAL "manual"
+#define FW_WL_DEV_RESTORED "restored"
+
+/*
  * 添加白名单。prefix_len 为前缀位数（IPv4 0..32，IPv6 0..128），
  * 等于全长为精确匹配。子网条目按 (af, network/prefix) 归一化后去重。
  */

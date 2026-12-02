@@ -630,6 +630,20 @@ export interface ThreatFeedResponse {
 export interface ThreatFeedListResponse {
   feeds: ThreatFeedResponse[]
   total: number
+  preload: ThreatFeedPreload
+}
+
+/** 情报前置拦截的读数：名单下发到内核后的进度与累计量。 */
+export interface ThreatFeedPreload {
+  enabled: boolean
+  applied: number
+  pending: number
+  target: number
+  max_entries: number
+  added: number
+  removed: number
+  failed: number
+  skipped: number
 }
 
 /** 一次同步的结果（POST /api/v2/threat-feeds/sync）。 */

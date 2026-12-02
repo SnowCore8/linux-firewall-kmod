@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -429,6 +430,12 @@ func (p *EventPump) handleBan(ev *contract.BanStateChange) {
 	ip := addr.String()
 	now := time.Now()
 
+	// 情报前置名单：条目已在内核生效，但不进活跃镜像、底账、SSE 与遥测。名单可达数万，
+	// 进镜像会淹没面板上的真实封禁，写库会把封禁统计抬高几个量级。
+	if strings.HasPrefix(ev.Reason, bans.IntelReasonPrefix) {
+		return
+	}
+
 	switch ev.Action {
 	case contract.BanActionBan:
 		// 内核的确认到达：镜像按事件内容重建，待确认标记由 Upsert 一并撤销。
@@ -687,6 +694,11 @@ func (p *EventPump) reconcile() {
 	skipped := 0
 	seen := make(map[string]struct{}, len(entries))
 	for i := range entries {
+		// 情报前置名单只在内核生效：不进镜像、不进底账，也不能算进「内核有、面板也有」
+		// 的对账结果。
+		if strings.HasPrefix(entries[i].Reason, bans.IntelReasonPrefix) {
+			continue
+		}
 		info, ok := p.banInfoFromEntry(&entries[i], secs)
 		if !ok {
 			// 内核表里有本进程校验规则不接受的地址（只可能是 procfs 手工写入）。静默跳过

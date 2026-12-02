@@ -142,13 +142,24 @@ type yamlCapacity struct {
 
 // yamlThreatFeeds 是威胁情报源配置的 YAML 表示。
 type yamlThreatFeeds struct {
-	Enabled          *bool                  `yaml:"enabled"`
-	RefreshInterval  *uint32                `yaml:"refresh_interval"`
-	HTTPTimeout      *uint32                `yaml:"http_timeout"`
-	MaxRetries       *int                   `yaml:"max_retries"`
-	FailureThreshold *int                   `yaml:"failure_threshold"`
-	CooldownDuration *uint32                `yaml:"cooldown_duration"`
-	Sources          []yamlThreatFeedSource `yaml:"sources"`
+	Enabled          *bool                   `yaml:"enabled"`
+	RefreshInterval  *uint32                 `yaml:"refresh_interval"`
+	HTTPTimeout      *uint32                 `yaml:"http_timeout"`
+	MaxRetries       *int                    `yaml:"max_retries"`
+	FailureThreshold *int                    `yaml:"failure_threshold"`
+	CooldownDuration *uint32                 `yaml:"cooldown_duration"`
+	Sources          []yamlThreatFeedSource  `yaml:"sources"`
+	Preload          *yamlThreatFeedsPreload `yaml:"preload"`
+}
+
+// yamlThreatFeedsPreload 是情报名单前置拦截的 YAML 表示。
+type yamlThreatFeedsPreload struct {
+	Enabled       *bool    `yaml:"enabled"`
+	MaxEntries    *int     `yaml:"max_entries"`
+	MinConfidence *float64 `yaml:"min_confidence"`
+	Sources       []string `yaml:"sources"`
+	DurationSecs  *uint32  `yaml:"duration_secs"`
+	RatePerSec    *int     `yaml:"rate_per_sec"`
 }
 
 // yamlThreatFeedSource 是单个情报源的 YAML 表示。
@@ -863,6 +874,45 @@ func applyThreatFeeds(yc *yamlConfig, cfg *Config) error {
 				sc.Confidence = *src.Confidence
 			}
 			cfg.ThreatFeeds.Sources = append(cfg.ThreatFeeds.Sources, sc)
+		}
+	}
+	if tf.Preload != nil {
+		p := tf.Preload
+		setBool(&cfg.ThreatFeeds.Preload.Enabled, p.Enabled)
+		// 上限不按内核表容量硬限：运维可能已调大 fw_max_ban_entries。这里只做
+		// 防呆，实际的表满防护在内核（ban_table_full_rejects）。
+		if p.MaxEntries != nil {
+			if *p.MaxEntries < 1 || *p.MaxEntries > 200000 {
+				return fmt.Errorf("threat_feeds.preload.max_entries 必须在 1-200000 范围内，实际是 %d", *p.MaxEntries)
+			}
+			cfg.ThreatFeeds.Preload.MaxEntries = *p.MaxEntries
+		}
+		if p.MinConfidence != nil {
+			if math.IsNaN(*p.MinConfidence) || *p.MinConfidence <= 0 || *p.MinConfidence > 1 {
+				return fmt.Errorf("threat_feeds.preload.min_confidence 必须在 0.0-1.0 范围内，实际是 %v", *p.MinConfidence)
+			}
+			cfg.ThreatFeeds.Preload.MinConfidence = *p.MinConfidence
+		}
+		// 上限 365 天：与内核 FW_BAN_TIME_MAX 一致，超过的时长在状态文件恢复时会被丢弃。
+		if err := setU32Bounded(&cfg.ThreatFeeds.Preload.DurationSecs, p.DurationSecs, 0, 31536000, "threat_feeds.preload.duration_secs"); err != nil {
+			return err
+		}
+		if p.RatePerSec != nil {
+			if *p.RatePerSec < 1 || *p.RatePerSec > 5000 {
+				return fmt.Errorf("threat_feeds.preload.rate_per_sec 必须在 1-5000 范围内（不得超过内核泛洪闸门 fw_max_bans_per_second 的常见上限），实际是 %d", *p.RatePerSec)
+			}
+			cfg.ThreatFeeds.Preload.RatePerSec = *p.RatePerSec
+		}
+		if len(p.Sources) > 0 {
+			names := make([]string, 0, len(p.Sources))
+			for _, name := range p.Sources {
+				name = strings.TrimSpace(name)
+				if name == "" {
+					return fmt.Errorf("threat_feeds.preload.sources 不能包含空名称")
+				}
+				names = append(names, name)
+			}
+			cfg.ThreatFeeds.Preload.Sources = names
 		}
 	}
 	return nil

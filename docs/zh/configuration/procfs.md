@@ -129,7 +129,7 @@ Whitelisted IPs (protected from banning):
 Total: 2 entries
 ```
 
-设备列写 `manual` 的是这里手工加的，`restored` 是从状态文件恢复的。
+设备列写 `manual` 的是手工加的，或用空设备名（不限定设备，daemon 的 `trusted_ips` 走这条）加的；`restored` 是恢复时文件里没有设备名的条目。这两种标记都不会被网卡事件的对账删掉。
 网卡事件带进来的本机地址，那一列是网卡名。
 本机接口地址由内核自己维护，不用手工加，也删不掉：删它返回 `-EPERM`。
 
@@ -244,7 +244,7 @@ sudo cat /proc/firewall/protected_ports
 
 几条要分清：
 
-- 封禁表到上限时返回 `-ENOSPC`，并把 `ban_table_full_rejects` 加一。4096 是哈希桶数，不是容量。
+- 封禁表到上限时返回 `-ENOSPC`，并把 `ban_table_full_rejects` 加一。65536 是哈希桶数，不是容量。
 - 速率表满时新来的源地址有意放行，因为满了就丢包会误伤正常流量。溢出计数是 `rate_slot_spill`，在 `rates` 的配置头里看。
 - `protected_ports` 的展示上限是 256 行，位图本身有 65536 位。超出会在末尾打一行截断提示。
 - `udp_ports` 与 `icmp_types` 的明细行来自同一份分析快照，单次快照各最多打包 64 行。

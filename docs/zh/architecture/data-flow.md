@@ -137,7 +137,7 @@ bool fw_ban_lookup(u8 af, const void *ip) {
 
 | 表 | 结构 | 桶数 | 条目上限 |
 |----|------|------|---------|
-| 封禁表 | 分层桶表 + hlist + RCU | 全长层 4096（`BAN_HASH_BITS` = 12）；短前缀层每层 64 | `fw_max_ban_entries`（默认 65535） |
+| 封禁表 | 分层桶表 + hlist + RCU | 全长层 65536（`BAN_HASH_BITS` = 16）；短前缀层每层 64 | `fw_max_ban_entries`（默认 65535） |
 | 白名单 | 精确桶 + 子网链 | 64（`WHITELIST_HASH_BITS` = 6） | `fw_max_whitelist_entries`（默认 65535） |
 | 速率表 | hlist + RCU + per-CPU 槽 | 65536（`RATE_HASH_BITS` = 16） | `min(fw_max_rate_entries, FW_RATE_CPU_SLOTS)`，后者 512 |
 | 本机地址集合 | 开放寻址哈希集，线性探测 | 2 的幂 | 下界 `fw_max_local_ips`（256），按实际地址扩容 |

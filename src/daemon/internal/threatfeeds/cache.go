@@ -186,6 +186,25 @@ func (c *FeedCache) Merge(newEntries []FeedEntry) {
 	c.mu.Unlock()
 }
 
+// Snapshot 返回当前有效条目的值副本，供前置拦截同步使用。
+//
+// 复制值而不是指针：调用方会把条目排进内核下发队列并长期持有，不能与 Merge 的
+// 「换指针」竞争。已过期条目不在快照内。
+func (c *FeedCache) Snapshot() []FeedEntry {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	now := time.Now()
+	out := make([]FeedEntry, 0, len(c.entries))
+	for _, e := range c.entries {
+		if e == nil || !now.Before(e.ExpiresAt) {
+			continue
+		}
+		out = append(out, *e)
+	}
+	return out
+}
+
 // Lookup 查询 IP 是否在缓存中。
 //
 // 先查精确索引，再按出现过的前缀长度逐桶查网段（桶数即前缀种类数，通常个位数）。

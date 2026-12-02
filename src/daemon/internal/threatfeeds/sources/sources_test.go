@@ -38,6 +38,45 @@ func TestIpsumSource_Parse(t *testing.T) {
 	}
 }
 
+// COUNT 派生置信度：被更多源列出的地址更可信，无 COUNT 时保持配置基数。
+func TestIpsumSource_ParseCountConfidence(t *testing.T) {
+	data := []byte("1.2.3.4\t1\n5.6.7.8\t10\n9.9.9.9\n")
+	src := NewIpsumSource("https://example.com/ipsum.txt", "abuse", 0.8)
+	entries, err := src.Parse(data)
+	if err != nil {
+		t.Fatalf("Parse() 错误 = %v", err)
+	}
+	if len(entries) != 3 {
+		t.Fatalf("Parse() 返回 %d 条，想要 3 条", len(entries))
+	}
+
+	want := map[string]float64{
+		"1.2.3.4": 0.81,
+		"5.6.7.8": 0.90,
+		"9.9.9.9": 0.80,
+	}
+	for _, e := range entries {
+		key := e.IP.Addr().String()
+		got, ok := want[key]
+		if !ok {
+			t.Fatalf("unexpected entry %s", key)
+		}
+		if diff := e.Confidence - got; diff > 1e-9 || diff < -1e-9 {
+			t.Errorf("%s Confidence = %f，想要 %f", key, e.Confidence, got)
+		}
+	}
+}
+
+// 派生置信度不越过 1.0，也不低于基数。
+func TestIpsumConfidenceBounds(t *testing.T) {
+	if got := ipsumConfidence(0.8, 0); got != 0.8 {
+		t.Errorf("count=0 时 = %f，想要基数 0.8", got)
+	}
+	if got := ipsumConfidence(0.8, 100); got != 1 {
+		t.Errorf("大 count 时 = %f，想要上限 1.0", got)
+	}
+}
+
 func TestFireHOLSource_Parse(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("testdata", "firehol.txt"))
 	if err != nil {

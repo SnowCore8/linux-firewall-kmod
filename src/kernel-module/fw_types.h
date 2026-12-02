@@ -79,15 +79,26 @@
 
 /* 封禁表：按 prefix_len 分层，每层一组桶头；条目上限由 fw_max_ban_entries 控制。
  *
- * 全长层（IPv4 /32、IPv6 /128）承载「精确单机」封禁——既有全部调用点都是它，
- * 桶数与旧实现一致（BAN_HASH_SIZE），热路径常数项不变。更短的前缀层（/24 这类
- * 网段封禁）条目稀少，每层用小桶数组即可，避免 129 组大桶数组把段撑大。 */
-#define BAN_HASH_BITS 12
+ * 全长层（IPv4 /32、IPv6 /128）承载绝大多数条目：精确单机封禁与前置名单的单 IP
+ * 条目都落在这里。桶数取 65536，使容量上限（默认 65535，可调到 30 万）对应的
+ * 平均链长保持在 1–5；桶数再少时链长随名单规模线性上升，而热路径对每个未命中
+ * 报文都要走完整条链。两个数组合计约 768 KiB/表，按需分页。更短的前缀层（/24
+ * 这类网段封禁）条目稀少，每层用小桶数组即可，避免 129 组大桶数组把段撑大。 */
+#define BAN_HASH_BITS 16
 #define BAN_HASH_SIZE (1 << BAN_HASH_BITS)
 /* 层下标即 prefix_len：IPv6 最长 128，故 129 层（IPv4 只用前 33 层） */
 #define BAN_MAX_LAYERS 129
 #define BAN_SHORT_LAYER_BITS 6 /* 短前缀层每层 64 桶 */
 #define BAN_SHORT_LAYER_SIZE (1 << BAN_SHORT_LAYER_BITS)
+
+/*
+ * 前置名单条目的 reason 前缀。守护进程（bans.IntelReasonPrefix）用同一字符串
+ * 生成 reason；内核读侧遍历（状态快照、封禁列表回包、procfs bans）据此过滤。
+ * 名单可达十余万条，不能让它们进入持久化与对账回包：否则每次保存写出十余万行，
+ * 重启时还与守护进程的重新下发重复。重启后由 daemon 按源刷新重建。
+ */
+#define FW_BAN_REASON_INTEL_PREFIX "intel:"
+#define FW_BAN_REASON_INTEL_PREFIX_LEN (sizeof(FW_BAN_REASON_INTEL_PREFIX) - 1)
 
 /* 白名单：64 精确桶 + 子网链；条目上限由 fw_max_whitelist_entries 控制 */
 #define WHITELIST_HASH_BITS 6

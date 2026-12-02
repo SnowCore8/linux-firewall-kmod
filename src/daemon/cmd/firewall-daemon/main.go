@@ -453,6 +453,7 @@ func run(args []string) error {
 	// 「关闭启动、面板再打开」永远没有管理器可启用。装配失败时为 nil：threat-feeds
 	// 三个 handler 按可空依赖口径应答「服务不可用」，判定层退回纯本地窗口判定。
 	var feedMgr *threatfeeds.FeedManager
+	var preloadRT *preloadRuntime
 	if len(cfg.ThreatFeeds.Sources) > 0 {
 		feedCfg := threatfeeds.Config{
 			Enabled: true,
@@ -483,6 +484,24 @@ func run(args []string) error {
 			feedMgr = mgr
 			defer feedMgr.Stop()
 			feedMgr.StartScheduler()
+
+			// 情报前置名单：把缓存里的名单下发到内核封禁表。默认关闭，开启会改变
+			// 现网封禁行为。同步器交给 preloadRuntime 托管：preload 段可热重载，
+			// 重载后按新参数重建并立即补一次同步（见 preload_runtime.go）。租约
+			// 确认前内核丢弃一切指令，首次同步在 OnLeaseClaimed 里补。
+			if kernelClient != nil {
+				preloadRT = newPreloadRuntime(&cfg, feedMgr, kernelBanSyncer{client: kernelClient}, logger)
+				preloadRT.Apply()
+				defer preloadRT.Close(false)
+			}
+		}
+	}
+
+	// 配置换入后把前置同步器对齐到新参数：preload 段可热重载，同步器把参数固化
+	// 在创建时，必须跟着重建；关掉开关时要撤销已下发条目，否则「关掉」关不掉。
+	applyPreload := func() {
+		if preloadRT != nil {
+			preloadRT.Apply()
 		}
 	}
 
@@ -677,6 +696,16 @@ func run(args []string) error {
 					// 强制发一次：内核模块刚重载时位图是空的，即使本进程记得旧值。
 					pushProtectedPorts(true)
 				}
+				// 租约确认后才轮到情报前置：注册前内核丢弃一切指令，这时下发只会
+				// 被静默丢掉。先清上一进程遗留的 intel 条目，再按当前缓存重建。
+				if kernelClient != nil {
+					go func() {
+						pruneIntelBans(kernelClient, logger)
+						if preloadRT != nil && feedMgr != nil {
+							preloadRT.Sync(feedMgr.Snapshot())
+						}
+					}()
+				}
 			},
 			// 底账延迟到内核确认之后：拒绝路径不再留下从未生效的 封禁。
 			// 确认回调只入队，写库在独立的 ban-ledger 协程上完成。
@@ -746,7 +775,10 @@ func run(args []string) error {
 		Sink:        banSinkForDaemon,
 		Stats:       newStatsSink(logger, metrics),
 		Hooks:       runtime.NewMaintenanceHooks(historyDB, logger, cfg.HistoryRetentionDays),
-		Reloader:    runtime.NewFileReloader(configSource, parsed.Strict, logger),
+		Reloader: preloadAwareReloader{
+			ConfigReloader: runtime.NewFileReloader(configSource, parsed.Strict, logger),
+			onApplied:      applyPreload,
+		},
 		// 配置一变就同步到内核：手工编辑文件、SIGHUP、SIGUSR1 都只经过执行体，
 		// 少这一条那些路径改的值永远上不了内核（与 PUT /config 共用同一个出口实例）。
 		KernelConfig: configSinkForDaemon,
@@ -1539,3 +1571,56 @@ type kernelCounter struct{ c *atomic.Int64 }
 
 // Add 见 kernel.CounterHandle。
 func (h kernelCounter) Add(delta int64) { h.c.Add(delta) }
+
+// kernelBanSyncer 把 *kernel.Client 适配成 threatfeeds.BanSyncer。
+type kernelBanSyncer struct{ client *kernel.Client }
+
+// Ban 见 threatfeeds.BanSyncer。
+func (s kernelBanSyncer) Ban(addr netip.Addr, prefixLen uint8, durationSecs uint32, reason string) error {
+	_, err := s.client.Ban(addr, prefixLen, durationSecs, reason)
+	return err
+}
+
+// Unban 见 threatfeeds.BanSyncer。
+func (s kernelBanSyncer) Unban(addr netip.Addr, prefixLen uint8) error {
+	_, err := s.client.Unban(addr, prefixLen)
+	return err
+}
+
+// pruneIntelBans 删除内核里遗留的情报前置条目。
+//
+// 本进程的 applied 集合在重启后是空的；不清理的话，旧名单会一直留在内核里，
+// 配置关掉 preload 也不会消失。它在租约确认后、首次同步前执行。
+func pruneIntelBans(client *kernel.Client, logger *slog.Logger) {
+	entries, err := client.ListBansAll(kernel.DefaultRequestTimeout)
+	if err != nil {
+		logger.Warn("清理遗留情报条目失败：无法列出内核封禁表", "error", err)
+		return
+	}
+	removed := 0
+	for i := range entries {
+		e := &entries[i]
+		if !strings.HasPrefix(e.Reason, bans.IntelReasonPrefix) {
+			continue
+		}
+		var addr netip.Addr
+		switch e.AF {
+		case contract.AFInet:
+			var v4 [4]byte
+			copy(v4[:], e.Addr[:4])
+			addr = netip.AddrFrom4(v4)
+		case contract.AFInet6:
+			addr = netip.AddrFrom16(e.Addr).Unmap()
+		default:
+			continue
+		}
+		if _, err := client.Unban(addr, e.PrefixLen); err != nil {
+			logger.Warn("清理遗留情报条目失败", "addr", addr.String(), "error", err)
+			continue
+		}
+		removed++
+	}
+	if removed > 0 {
+		logger.Info("已清理遗留情报条目", "entries", removed)
+	}
+}

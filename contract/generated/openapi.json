@@ -7072,11 +7072,74 @@
             "type": "integer",
             "format": "uint32",
             "minimum": 0
+          },
+          "preload": {
+            "$ref": "#/components/schemas/ThreatFeedPreload"
           }
         },
         "required": [
           "feeds",
-          "total"
+          "total",
+          "preload"
+        ]
+      },
+      "ThreatFeedPreload": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "applied": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "pending": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "target": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "max_entries": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "added": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "removed": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "failed": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "skipped": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "enabled",
+          "applied",
+          "pending",
+          "target",
+          "max_entries",
+          "added",
+          "removed",
+          "failed",
+          "skipped"
         ]
       },
       "ThreatFeedSyncResult": {

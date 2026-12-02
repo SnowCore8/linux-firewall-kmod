@@ -36,6 +36,11 @@ type FeedManager struct {
 	mu         sync.RWMutex
 	lastUpdate time.Time
 	stats      map[string]*SourceStats
+	// preloadHook 在每次刷新合并完成后收到整份缓存快照，由组合根接到
+	// 前置同步器。当时不持 m.mu 调用，避免回调阻塞面板读统计。
+	preloadHook func([]FeedEntry)
+	// preloadStatsFn 是面板读数的来源；未开启前置同步时为 nil。
+	preloadStatsFn func() PreloadStats
 
 	// refreshMu 串行化整轮刷新：定时器与「立即同步」接口可能同时触发，
 	// 两轮并行会让同一源的统计（连续失败、熔断计时、条目数）互相覆盖。
@@ -232,9 +237,49 @@ func (m *FeedManager) RefreshAll(ctx context.Context) error {
 		m.mu.Lock()
 		m.lastUpdate = time.Now()
 		m.mu.Unlock()
+		m.firePreload()
 	}
 
 	return firstErr
+}
+
+// SetPreloadHook 注册刷新完成后的名单同步回调。
+func (m *FeedManager) SetPreloadHook(fn func([]FeedEntry)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.preloadHook = fn
+}
+
+// SetPreloadStatsProvider 注册前置同步读数来源。
+func (m *FeedManager) SetPreloadStatsProvider(fn func() PreloadStats) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.preloadStatsFn = fn
+}
+
+// PreloadStats 返回前置同步读数；未开启前置时返回零值（Enabled=false）。
+func (m *FeedManager) PreloadStats() PreloadStats {
+	m.mu.RLock()
+	fn := m.preloadStatsFn
+	m.mu.RUnlock()
+	if fn == nil {
+		return PreloadStats{}
+	}
+	return fn()
+}
+
+// Snapshot 返回缓存中当前有效条目的副本，供前置同步器在租约确认后补一次同步。
+func (m *FeedManager) Snapshot() []FeedEntry {
+	return m.cache.Snapshot()
+}
+
+func (m *FeedManager) firePreload() {
+	m.mu.RLock()
+	hook := m.preloadHook
+	m.mu.RUnlock()
+	if hook != nil {
+		hook(m.cache.Snapshot())
+	}
 }
 
 // refreshOne 刷新单个源。

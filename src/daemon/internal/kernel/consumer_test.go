@@ -324,6 +324,31 @@ func TestRegisterReflectsKernelVerdict(t *testing.T) {
 	}
 }
 
+// TestHandleBanSkipsIntelPreload 验证情报前置条目只在内核生效：不进镜像、不进事件环、
+// 也不触发封禁域推送。否则数万条名单会把面板与统计淡没。
+func TestHandleBanSkipsIntelPreload(t *testing.T) {
+	f := newPumpFixture(t)
+	af, addr := wireAddr(t, "203.0.113.9")
+	ev := &contract.BanStateChange{
+		Action:    contract.BanActionBan,
+		AF:        af,
+		PrefixLen: 32,
+		Addr:      addr,
+		Reason:    bans.IntelReasonPrefix + "ipsum",
+	}
+
+	f.pump.handle(Incoming{MsgType: contract.MsgBanStateChange, Ban: ev})
+	if _, ok := f.cache.Get("203.0.113.9"); ok {
+		t.Fatal("情报前置条目不应进入活跃镜像")
+	}
+	if got := f.pub.domains(); len(got) != 0 {
+		t.Fatalf("情报前置条目不应推送封禁域: %v", got)
+	}
+	if n := f.pump.Ring().Len(); n != 0 {
+		t.Fatalf("情报前置条目不应进入事件环，实际 %d 条", n)
+	}
+}
+
 // TestHandleBanUpdatesMirrorAndPublishesOnce 验证封禁事件改写镜像、进事件环，
 // 且「内核重发同一事实」不会变成推送风暴。
 func TestHandleBanUpdatesMirrorAndPublishesOnce(t *testing.T) {

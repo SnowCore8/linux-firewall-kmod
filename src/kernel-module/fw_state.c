@@ -212,7 +212,7 @@ static int fw_state_validate_path(const char *path) {
 /*
  * 字段内的空白（空格 / 制表 / 换行 / 回车）会破坏空格分隔、换行分行的文件格式，
  * 统一替换为 '_'。reason 与 device_name 都由外部输入（HTTP 请求 / 设备名）而来，
- * 不清洗就能把 "x\nWL_V4 6.6.6.6 32 api" 这样的内容写成合法的白名单行。
+ * 不清洗就能把 "x\nWL_V4 6.6.6.6 32 manual" 这样的内容写成合法的白名单行。
  */
 static void fw_state_sanitize_field(char *s, size_t n) {
   size_t i;
@@ -420,8 +420,13 @@ static int fw_state_write_whitelist(struct file *file, loff_t *pos, u32 *crc, ch
     memcpy(dev, r->device_name, sizeof(dev));
     dev[sizeof(dev) - 1] = '\0';
     fw_state_sanitize_field(dev, sizeof(dev));
+    /*
+     * 空设备名表示「不限定设备」（daemon 的 trusted_ips 就是这样下发）。落盘必须
+     * 写成 manual：fw_netdev 的接口对账把「非空且非 manual/restored」的设备名都当
+     * 接口派生条目，写成 api 这类占位串会让条目在下一次接口事件时被删掉。
+     */
     n = snprintf(buf, buf_size, "%s %s %u %s\n", r->af == FW_AF_INET6 ? "WL_V6" : "WL_V4",
-                 ip_str, r->prefix_len, dev[0] ? dev : "api");
+                 ip_str, r->prefix_len, dev[0] ? dev : FW_WL_DEV_MANUAL);
     if (n >= (int)buf_size) {
       ret = -ENOSPC;
       goto out;
@@ -747,7 +752,14 @@ static int fw_state_restore_wl(const char *rest, u8 af) {
     return -EINVAL;
   }
 
-  ret = fw_wl_add(af, &addr, (u8)plen, dev_str && dev_str[0] ? dev_str : "restored");
+  /*
+   * 旧文件把「不限定设备」写成 api（那时写侧用它兜底）。api 不是接口名，照原样
+   * 恢复会被接口对账当成接口派生条目删掉，故归一为 manual。
+   */
+  if (dev_str && strcmp(dev_str, "api") == 0)
+    dev_str = FW_WL_DEV_MANUAL;
+
+  ret = fw_wl_add(af, &addr, (u8)plen, dev_str && dev_str[0] ? dev_str : FW_WL_DEV_RESTORED);
 
   kfree(base);
   return ret;
@@ -756,13 +768,29 @@ static int fw_state_restore_wl(const char *rest, u8 af) {
 /*
  * 头行版本号。头行缺失或不可解析时按版本 1 处理：那是更旧的实现写出的形状
  * （无版本行、BAN 行只有剩余秒数、地址不带前缀）。
+ *
+ * 只喂头行给 kstrtouint：它要求整串都是数字（仅允许一个尾随换行），直接传整份
+ * 文件会因为头行之后还有 BAN/WL 行而返 -EINVAL，于是版本退化成 1、后续行按旧
+ * 布局解析：jail 会取到 expire 字段、reason 吞掉 jail，临时封禁还会因变成「超过
+ * 一年的剩余秒数」而被整条丢弃。
  */
 static unsigned int fw_state_parse_version(const char *buf) {
+  char head[16];
   unsigned int v;
+  const char *nl;
+  size_t n;
 
   if (strncmp(buf, "FW_STATE ", 9) != 0)
     return 1;
-  if (kstrtouint(buf + 9, 10, &v) != 0)
+  nl = strchr(buf + 9, '\n');
+  if (!nl)
+    return 1;
+  n = (size_t)(nl - (buf + 9));
+  if (n == 0 || n >= sizeof(head))
+    return 1;
+  memcpy(head, buf + 9, n);
+  head[n] = '\0';
+  if (kstrtouint(head, 10, &v) != 0)
     return 1;
   return v;
 }

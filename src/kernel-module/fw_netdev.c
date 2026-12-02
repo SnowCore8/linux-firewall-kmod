@@ -38,9 +38,8 @@
 #define FW_NETDEV_LOCAL_MIN 16
 #define FW_NETDEV_LOCAL_MAX (1u << 16)
 
-/* 自动条目的标记：设备名非空且既非 manual（用户手工）也非 restored（状态恢复） */
-#define FW_NETDEV_DEV_MANUAL "manual"
-#define FW_NETDEV_DEV_RESTORED "restored"
+/* 自动条目：设备名非空且既非 FW_WL_DEV_MANUAL（用户手工）也非
+ * FW_WL_DEV_RESTORED（状态恢复）；两个标记定义在 fw_wl.h。 */
 
 static bool fw_netdev_work_ready;
 
@@ -212,8 +211,7 @@ static bool fw_netdev_dev_is_auto(const char *name) {
    */
   if (!name[0])
     return false;
-  return strcmp(name, FW_NETDEV_DEV_MANUAL) != 0 &&
-         strcmp(name, FW_NETDEV_DEV_RESTORED) != 0;
+  return strcmp(name, FW_WL_DEV_MANUAL) != 0 && strcmp(name, FW_WL_DEV_RESTORED) != 0;
 }
 
 /* 本机地址清单中是否存在与白名单条目完全一致的 (af, 地址, 前缀) */

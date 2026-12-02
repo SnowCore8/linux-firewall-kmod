@@ -826,6 +826,20 @@ export interface ThreatFeedResponse {
 export interface ThreatFeedListResponse {
   feeds: ThreatFeedResponse[]
   total: number
+  preload: ThreatFeedPreload
+}
+
+/** 契约类型 `ThreatFeedPreload` */
+export interface ThreatFeedPreload {
+  enabled: boolean
+  applied: number
+  pending: number
+  target: number
+  max_entries: number
+  added: number
+  removed: number
+  failed: number
+  skipped: number
 }
 
 /** 契约类型 `ThreatFeedSyncResult` */

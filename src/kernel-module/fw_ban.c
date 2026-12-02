@@ -211,7 +211,7 @@ static void fw_ban_table_setup(struct fw_ban_table *t, u8 max_prefix) {
     struct fw_ban_layer *layer = &t->layers[L];
 
     if (L == max_prefix) {
-      /* 全长层（精确单机）：复用表内的 4096 桶，与旧实现同规模 */
+      /* 全长层（精确单机）：复用表内的 BAN_HASH_SIZE 个大桶数组 */
       layer->buckets = t->full_buckets;
       layer->locks = t->full_locks;
       layer->bucket_bits = BAN_HASH_BITS;
@@ -775,6 +775,11 @@ u32 fw_ban_fill_entries(u32 offset, u32 limit, struct fw_ban_row *rows) {
       for (bkt = 0; bkt < nbuckets && count < limit; bkt++) {
         spin_lock_bh(&layer->locks[bkt]);
         hlist_for_each_entry_rcu(n, &layer->buckets[bkt], hash) {
+          /* 前置名单条目由守护进程按源刷新，不进入读侧遍历：否则状态快照会写出
+           * 十余万行，封禁列表回包与 procfs 也会被名单淹没。重启后由 daemon 重新
+           * 下发，不依赖持久化恢复。 */
+          if (strncmp(n->reason, FW_BAN_REASON_INTEL_PREFIX, FW_BAN_REASON_INTEL_PREFIX_LEN) == 0)
+            continue;
           if (idx++ < offset)
             continue;
           rows[count].af = n->af;

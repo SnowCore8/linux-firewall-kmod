@@ -29,8 +29,26 @@ type ThreatFeedResponse struct {
 
 // ThreatFeedListResponse 是情报源列表载荷（GET /api/v2/threat-feeds）。
 type ThreatFeedListResponse struct {
-	Feeds []ThreatFeedResponse `json:"feeds"`
-	Total uint32               `json:"total"`
+	Feeds   []ThreatFeedResponse `json:"feeds"`
+	Total   uint32               `json:"total"`
+	Preload ThreatFeedPreload    `json:"preload"`
+}
+
+// ThreatFeedPreload 是情报前置拦截的读数（契约 type ThreatFeedPreload）。
+//
+// applied 是已下发内核的条数，pending 是队列中尚未下发的；target 是本次选中的
+// 目标集，skipped 是因入口上限被截掉的条目。四者分开是为了区分「没选上」与
+// 「选了但还没发完」。
+type ThreatFeedPreload struct {
+	Enabled    bool   `json:"enabled"`
+	Applied    uint32 `json:"applied"`
+	Pending    uint32 `json:"pending"`
+	Target     uint32 `json:"target"`
+	MaxEntries uint32 `json:"max_entries"`
+	Added      uint64 `json:"added"`
+	Removed    uint64 `json:"removed"`
+	Failed     uint64 `json:"failed"`
+	Skipped    uint32 `json:"skipped"`
 }
 
 // ThreatFeedSyncResult 是手动同步的应答（POST /api/v2/threat-feeds/sync）。
@@ -53,7 +71,22 @@ func (h *APIHandlers) ListThreatFeeds(w http.ResponseWriter, r *http.Request) {
 	}
 
 	feeds := h.threatFeedViews()
-	WriteSuccess(w, ThreatFeedListResponse{Feeds: feeds, Total: uint32(len(feeds))})
+	stats := h.threatFeeds.PreloadStats()
+	WriteSuccess(w, ThreatFeedListResponse{
+		Feeds: feeds,
+		Total: uint32(len(feeds)),
+		Preload: ThreatFeedPreload{
+			Enabled:    stats.Enabled,
+			Applied:    uint32(stats.Applied),
+			Pending:    uint32(stats.Pending),
+			Target:     uint32(stats.Target),
+			MaxEntries: uint32(stats.MaxEntries),
+			Added:      stats.Added,
+			Removed:    stats.Removed,
+			Failed:     stats.Failed,
+			Skipped:    uint32(stats.Skipped),
+		},
+	})
 }
 
 // SyncThreatFeed 处理 POST /api/v2/threat-feeds/sync
