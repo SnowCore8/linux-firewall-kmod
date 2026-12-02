@@ -63,7 +63,7 @@
 |------|--------|------|
 | `ingest` | `runtime.InboundExecutor.Run` | 一个 goroutine 顺序走「读字节 → 切行 → 规则判定 → 封禁下发」；段间无队列，因此不存在「满时丢弃」 |
 | `kernel-reactor` | `kernel.Reactor.Run` | 阻塞收包 + 路由 |
-| `protected-ports` | `cmd/firewall-daemon` 内联循环 | 启动即下发受保护端口位图，之后每 30 秒比对一次 |
+| `protected-ports` | `cmd/firewall-daemon` 内联循环 | 租约确认后下发受保护端口位图，之后每 30 秒比对一次（未变化不发，内核每收一次都打一行日志） |
 | `kernel-event-pump` | `kernel.EventPump.Run` | 消费事件流、周期采样与对账、按域发布 SSE |
 | `ban-ledger` | `banLedgerQueue.Run` | 底账写库：泵的确认回调只入队，写库与 `Facts` 更新在这里串行完成 |
 | `sse-periodic-push` | `runSSEPush` | 按 `webui.sse_push_interval` 逐拍强制推送四域快照 |
