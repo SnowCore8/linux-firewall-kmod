@@ -93,22 +93,16 @@ func (db *DB) GetAllBanHistory() ([]BanHistory, error) {
 	if err != nil {
 		return nil, fmt.Errorf("query all ban_history: %w", err)
 	}
-	defer rows.Close()
 
-	var histories []BanHistory
-	for rows.Next() {
+	return collectRows(rows, "ban_history", func() (BanHistory, error) {
 		var h BanHistory
 		var isPermanent int
 		if err := rows.Scan(&h.IP, &h.BanCount, &h.LastBannedAt, &isPermanent, &h.LastUnbannedAt, &h.CreatedAt); err != nil {
-			return nil, fmt.Errorf("scan ban_history: %w", err)
+			return h, err
 		}
 		h.IsPermanent = isPermanent != 0
-		histories = append(histories, h)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate ban_history: %w", err)
-	}
-	return histories, nil
+		return h, nil
+	})
 }
 
 func (db *DB) GetFrequentBans(minCount int, limit int) ([]BanHistory, error) {
@@ -126,22 +120,16 @@ func (db *DB) GetFrequentBans(minCount int, limit int) ([]BanHistory, error) {
 	if err != nil {
 		return nil, fmt.Errorf("query frequent bans: %w", err)
 	}
-	defer rows.Close()
 
-	var histories []BanHistory
-	for rows.Next() {
+	return collectRows(rows, "ban_history", func() (BanHistory, error) {
 		var h BanHistory
 		var isPermanent int
 		if err := rows.Scan(&h.IP, &h.BanCount, &h.LastBannedAt, &isPermanent, &h.LastUnbannedAt, &h.CreatedAt); err != nil {
-			return nil, fmt.Errorf("scan ban_history: %w", err)
+			return h, err
 		}
 		h.IsPermanent = isPermanent != 0
-		histories = append(histories, h)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate ban_history: %w", err)
-	}
-	return histories, nil
+		return h, nil
+	})
 }
 
 // BanSubnetAggregate 是 ban_history 按网段聚合后的一行读数。

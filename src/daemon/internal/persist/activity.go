@@ -40,22 +40,16 @@ func (db *DB) GetBanActivitySince(since time.Time) ([]BanActivity, error) {
 	if err != nil {
 		return nil, fmt.Errorf("query ban activity: %w", err)
 	}
-	defer rows.Close()
 
-	var out []BanActivity
-	for rows.Next() {
+	return collectRows(rows, "ban activity", func() (BanActivity, error) {
 		var a BanActivity
 		var permanent int
 		if err := rows.Scan(&a.BannedAt, &a.JailName, &permanent); err != nil {
-			return nil, fmt.Errorf("scan ban activity: %w", err)
+			return a, err
 		}
 		a.IsPermanent = permanent != 0
-		out = append(out, a)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate ban activity: %w", err)
-	}
-	return out, nil
+		return a, nil
+	})
 }
 
 // CountBanEventsBetween 统计 banned_at 落在 [start, end) 内的封禁条数。

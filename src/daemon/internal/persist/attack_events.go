@@ -49,24 +49,18 @@ func (db *DB) GetEventsSince(ip string, since int64) ([]AttackEvent, error) {
 	if err != nil {
 		return nil, fmt.Errorf("query attack_events: %w", err)
 	}
-	defer rows.Close()
 
-	var events []AttackEvent
-	for rows.Next() {
+	return collectRows(rows, "attack_events", func() (AttackEvent, error) {
 		var (
 			e         AttackEvent
 			eventType string
 		)
 		if err := rows.Scan(&e.ID, &e.IP, &eventType, &e.Increment, &e.OccurredAt); err != nil {
-			return nil, fmt.Errorf("scan attack_event: %w", err)
+			return e, err
 		}
 		e.EventType = risk.EventType(eventType)
-		events = append(events, e)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate attack_events: %w", err)
-	}
-	return events, nil
+		return e, nil
+	})
 }
 
 // ListEventsByIP 分页查询指定 IP 的攻击事件（按时间降序，同一时刻按 id 降序）。
@@ -94,24 +88,18 @@ func (db *DB) ListEventsByIP(ip string, limit, offset int) ([]AttackEvent, error
 	if err != nil {
 		return nil, fmt.Errorf("query attack_events page: %w", err)
 	}
-	defer rows.Close()
 
-	var events []AttackEvent
-	for rows.Next() {
+	return collectRows(rows, "attack_events", func() (AttackEvent, error) {
 		var (
 			e         AttackEvent
 			eventType string
 		)
 		if err := rows.Scan(&e.ID, &e.IP, &eventType, &e.Increment, &e.OccurredAt); err != nil {
-			return nil, fmt.Errorf("scan attack_event: %w", err)
+			return e, err
 		}
 		e.EventType = risk.EventType(eventType)
-		events = append(events, e)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate attack_events: %w", err)
-	}
-	return events, nil
+		return e, nil
+	})
 }
 
 // GetEventsByType 查询指定事件类型的所有记录（用于统计、审计）。
@@ -130,24 +118,18 @@ func (db *DB) GetEventsByType(eventType risk.EventType, limit int) ([]AttackEven
 	if err != nil {
 		return nil, fmt.Errorf("query attack_events by type: %w", err)
 	}
-	defer rows.Close()
 
-	var events []AttackEvent
-	for rows.Next() {
+	return collectRows(rows, "attack_events", func() (AttackEvent, error) {
 		var (
 			e         AttackEvent
 			eventType string
 		)
 		if err := rows.Scan(&e.ID, &e.IP, &eventType, &e.Increment, &e.OccurredAt); err != nil {
-			return nil, fmt.Errorf("scan attack_event: %w", err)
+			return e, err
 		}
 		e.EventType = risk.EventType(eventType)
-		events = append(events, e)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate attack_events: %w", err)
-	}
-	return events, nil
+		return e, nil
+	})
 }
 
 // CountEventsByIP 统计指定 IP 的事件总数（用于风控阈值判定）。
