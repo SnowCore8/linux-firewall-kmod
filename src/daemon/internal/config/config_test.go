@@ -209,6 +209,11 @@ func TestCoordPairingAndRange(t *testing.T) {
 		{"纬度越界", "server_latitude: 91\nserver_longitude: 0\n", true},
 		{"经度越界", "server_latitude: 0\nserver_longitude: 181\n", true},
 		{"非数值", "server_latitude: \"abc\"\nserver_longitude: 0\n", true},
+		// NaN 与任何数比较均为 false，能绕过 `lat < -90 || lat > 90`：
+		// parseCoord 走 !!str 分支时 strconv.ParseFloat 接受 "NaN"。
+		{"纬度 NaN", "server_latitude: \"NaN\"\nserver_longitude: 0\n", true},
+		{"经度 NaN", "server_latitude: 0\nserver_longitude: \"NaN\"\n", true},
+		{"纬度 +Inf", "server_latitude: \"+Inf\"\nserver_longitude: 0\n", true},
 	}
 	for _, tc := range cases {
 		cfg := Default()

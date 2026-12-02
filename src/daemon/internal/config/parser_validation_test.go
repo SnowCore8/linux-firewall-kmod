@@ -404,6 +404,14 @@ func TestApplyRiskEngineValidation(t *testing.T) {
 			wantErr: "risk_engine.half_life_days",
 		},
 		{
+			// NaN 与任何数比较都为 false，范围判断拦不住：半衰期成 NaN 后
+			// 风险永不衰减，向量永久留在缓存与库表里。
+			name: "half_life_days NaN rejected",
+			yaml: `risk_engine:
+  half_life_days: .nan`,
+			wantErr: "risk_engine.half_life_days",
+		},
+		{
 			name: "weight negative rejected",
 			yaml: `risk_engine:
   weights:
@@ -415,6 +423,15 @@ func TestApplyRiskEngineValidation(t *testing.T) {
 			yaml: `risk_engine:
   weights:
     ssh: 150.0`,
+			wantErr: "risk_engine.weights[ssh]",
+		},
+		{
+			// 权重成 NaN 后向量加权和恒为 NaN，ShouldBan 恒为 false，
+			// 风险引擎会静默失去拦截能力。
+			name: "weight NaN rejected",
+			yaml: `risk_engine:
+  weights:
+    ssh: .nan`,
 			wantErr: "risk_engine.weights[ssh]",
 		},
 		{

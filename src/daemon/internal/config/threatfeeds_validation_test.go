@@ -122,6 +122,14 @@ func TestApplyThreatFeedsValidation(t *testing.T) {
 			wantErr: "threat_feeds.preload.min_confidence",
 		},
 		{
+			// NaN 与任何数比较都为 false，`<= 0 || > 1` 拦不住它。
+			name: "preload 置信度 NaN 被拒绝",
+			yaml: `threat_feeds:
+  preload:
+    min_confidence: .nan`,
+			wantErr: "threat_feeds.preload.min_confidence",
+		},
+		{
 			name: "preload 合法取值被接受",
 			yaml: `threat_feeds:
   preload:

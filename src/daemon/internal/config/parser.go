@@ -832,17 +832,11 @@ func applyThreatFeeds(yc *yamlConfig, cfg *Config) error {
 	if err := setU32Bounded(&cfg.ThreatFeeds.HTTPTimeout, tf.HTTPTimeout, 5, 300, "threat_feeds.http_timeout"); err != nil {
 		return err
 	}
-	if tf.MaxRetries != nil {
-		if *tf.MaxRetries < 0 || *tf.MaxRetries > 10 {
-			return fmt.Errorf("threat_feeds.max_retries 必须在 0-10 范围内，实际是 %d", *tf.MaxRetries)
-		}
-		cfg.ThreatFeeds.MaxRetries = *tf.MaxRetries
+	if err := setIntBounded(&cfg.ThreatFeeds.MaxRetries, tf.MaxRetries, 0, 10, "threat_feeds.max_retries"); err != nil {
+		return err
 	}
-	if tf.FailureThreshold != nil {
-		if *tf.FailureThreshold < 1 || *tf.FailureThreshold > 100 {
-			return fmt.Errorf("threat_feeds.failure_threshold 必须在 1-100 范围内，实际是 %d", *tf.FailureThreshold)
-		}
-		cfg.ThreatFeeds.FailureThreshold = *tf.FailureThreshold
+	if err := setIntBounded(&cfg.ThreatFeeds.FailureThreshold, tf.FailureThreshold, 1, 100, "threat_feeds.failure_threshold"); err != nil {
+		return err
 	}
 	// 上限按「一天」封顶：把毫秒误填成秒（3600000）会让熔断源停摆 41 天，
 	// 面板上只剩一个长期冷却的徽标，没有任何配置错误提示。0 保留既有语义
@@ -869,13 +863,9 @@ func applyThreatFeeds(yc *yamlConfig, cfg *Config) error {
 			if src.Enabled != nil {
 				sc.Enabled = *src.Enabled
 			}
-			if src.Confidence != nil {
-				// 置信度是 [0,1] 的比例；>0.8 的源命中即直封，2.0 会让任意源都变成直封。
-				if math.IsNaN(*src.Confidence) || *src.Confidence < 0 || *src.Confidence > 1 {
-					return fmt.Errorf("threat_feeds.sources[%s].confidence 必须在 0.0-1.0 范围内，实际是 %v",
-						src.Name, *src.Confidence)
-				}
-				sc.Confidence = *src.Confidence
+			// 置信度是 [0,1] 的比例；>0.8 的源命中即直封，2.0 会让任意源都变成直封。
+			if err := setFloatBounded(&sc.Confidence, src.Confidence, 0, 1, "threat_feeds.sources["+src.Name+"].confidence", false); err != nil {
+				return err
 			}
 			cfg.ThreatFeeds.Sources = append(cfg.ThreatFeeds.Sources, sc)
 		}
@@ -885,29 +875,20 @@ func applyThreatFeeds(yc *yamlConfig, cfg *Config) error {
 		setBool(&cfg.ThreatFeeds.Preload.Enabled, p.Enabled)
 		// 上限不按内核表容量硬限：运维可能已调大 fw_max_ban_entries。这里只做
 		// 防呆，实际的表满防护在内核（ban_table_full_rejects）。
-		if p.MaxEntries != nil {
-			if *p.MaxEntries < 1 || *p.MaxEntries > 200000 {
-				return fmt.Errorf("threat_feeds.preload.max_entries 必须在 1-200000 范围内，实际是 %d", *p.MaxEntries)
-			}
-			cfg.ThreatFeeds.Preload.MaxEntries = *p.MaxEntries
+		if err := setIntBounded(&cfg.ThreatFeeds.Preload.MaxEntries, p.MaxEntries, 1, 200000, "threat_feeds.preload.max_entries"); err != nil {
+			return err
 		}
-		if p.MinConfidence != nil {
-			if math.IsNaN(*p.MinConfidence) || *p.MinConfidence <= 0 || *p.MinConfidence > 1 {
-				return fmt.Errorf("threat_feeds.preload.min_confidence 必须在 0.0-1.0 范围内，实际是 %v", *p.MinConfidence)
-			}
-			cfg.ThreatFeeds.Preload.MinConfidence = *p.MinConfidence
+		if err := setFloatBounded(&cfg.ThreatFeeds.Preload.MinConfidence, p.MinConfidence, 0, 1, "threat_feeds.preload.min_confidence", true); err != nil {
+			return err
 		}
 		// 上限 365 天：与内核 FW_BAN_TIME_MAX 一致，超过的时长在状态文件恢复时会被丢弃。
 		if err := setU32Bounded(&cfg.ThreatFeeds.Preload.DurationSecs, p.DurationSecs, 0, 31536000, "threat_feeds.preload.duration_secs"); err != nil {
 			return err
 		}
-		if p.RatePerSec != nil {
-			// 内核已对 reason 以 "intel:" 开头的条目跳过泛洪闸门，名单下发不再
-			// 受 fw_max_bans_per_second 约束；这里只是 daemon 自身的节流上限。
-			if *p.RatePerSec < 1 || *p.RatePerSec > 200000 {
-				return fmt.Errorf("threat_feeds.preload.rate_per_sec 必须在 1-200000 范围内，实际是 %d", *p.RatePerSec)
-			}
-			cfg.ThreatFeeds.Preload.RatePerSec = *p.RatePerSec
+		// 内核已对 reason 以 "intel:" 开头的条目跳过泛洪闸门，名单下发不再
+		// 受 fw_max_bans_per_second 约束；这里只是 daemon 自身的节流上限。
+		if err := setIntBounded(&cfg.ThreatFeeds.Preload.RatePerSec, p.RatePerSec, 1, 200000, "threat_feeds.preload.rate_per_sec"); err != nil {
+			return err
 		}
 		if len(p.Sources) > 0 {
 			names := make([]string, 0, len(p.Sources))
@@ -975,21 +956,18 @@ func applyRiskEngine(yc *yamlConfig, cfg *Config) error {
 		return nil
 	}
 	setBool(&cfg.RiskEngine.Enabled, re.Enabled)
-	if re.HalfLifeDays != nil {
-		if *re.HalfLifeDays <= 0 {
-			return fmt.Errorf("risk_engine.half_life_days must be > 0, got %v", *re.HalfLifeDays)
-		}
-		if *re.HalfLifeDays > 365 {
-			return fmt.Errorf("risk_engine.half_life_days must be <= 365 (one year), got %v", *re.HalfLifeDays)
-		}
-		cfg.RiskEngine.HalfLifeDays = *re.HalfLifeDays
+	// 半衰期上限一年：再长等于风险永不衰变，向量会长期留在缓存与库表里。
+	if err := setFloatBounded(&cfg.RiskEngine.HalfLifeDays, re.HalfLifeDays, 0, 365, "risk_engine.half_life_days", true); err != nil {
+		return err
 	}
 	if len(re.Weights) > 0 {
 		if cfg.RiskEngine.Weights == nil {
 			cfg.RiskEngine.Weights = make(map[string]float64, len(re.Weights))
 		}
 		for k, v := range re.Weights {
-			if v < 0 || v > 100 {
+			// NaN 与任何数比较都为 false，单靠范围判断会让它穿过去：权重成 NaN 后
+			// 向量加权和恒为 NaN，ShouldBan 恒为 false，风险引擎静默失去拦截能力。
+			if math.IsNaN(v) || v < 0 || v > 100 {
 				return fmt.Errorf("risk_engine.weights[%s] 必须在 [0, 100] 范围内，实际是 %v", k, v)
 			}
 			cfg.RiskEngine.Weights[k] = v
@@ -1018,10 +996,12 @@ func applyGeoip(yc *yamlConfig, cfg *Config) error {
 		return fmt.Errorf("server_latitude and server_longitude must be provided together")
 	}
 	if latSet {
-		if lat < -90 || lat > 90 {
+		// NaN 与任何数比较都为 false，范围判断拦不住它：parseCoord 用的
+		// strconv.ParseFloat 接受 "NaN"/"Inf" 字面量，YAML 也认 `.nan`。
+		if math.IsNaN(lat) || lat < -90 || lat > 90 {
 			return fmt.Errorf("server_latitude 必须在 [-90, 90]，实际 %v", lat)
 		}
-		if lon < -180 || lon > 180 {
+		if math.IsNaN(lon) || lon < -180 || lon > 180 {
 			return fmt.Errorf("server_longitude 必须在 [-180, 180]，实际 %v", lon)
 		}
 		cfg.ServerLatitude = lat
@@ -1132,6 +1112,43 @@ func setU32Bounded(dst *uint32, v *uint32, min, max uint32, name string) error {
 		}
 		*dst = *v
 	}
+	return nil
+}
+
+// setIntBounded 校验并写入整数配置项。
+//
+// 情报源段的几个字段用 int 承载而不是 uint32：越界的负值要原样出现在报错里，先转成
+// uint32 会在报错前回绕成一个很大的正数，运维按错误信息改反而改错方向。
+func setIntBounded(dst *int, v *int, min, max int, name string) error {
+	if v == nil {
+		return nil
+	}
+	if *v < min || *v > max {
+		return fmt.Errorf("%s 必须在 %d-%d 范围内，实际是 %d", name, min, max, *v)
+	}
+	*dst = *v
+	return nil
+}
+
+// setFloatBounded 校验并写入浮点配置项，minExclusive 表示「必须严格大于下限」。
+//
+// NaN 必须显式拦：它与任何数比较都为 false，`*v < min || *v > max` 对 NaN 恒不成立。
+// 漏查会让 NaN 写进配置——置信度成 NaN 后所有 `confidence >= 阈值` 判断都为假，直封
+// 源会静默失效且不报错。合在一个入口里，新加的浮点校验项就不会漏这一步。
+func setFloatBounded(dst *float64, v *float64, min, max float64, name string, minExclusive bool) error {
+	if v == nil {
+		return nil
+	}
+	bad := math.IsNaN(*v) || *v > max
+	if minExclusive {
+		bad = bad || *v <= min
+	} else {
+		bad = bad || *v < min
+	}
+	if bad {
+		return fmt.Errorf("%s 必须在 %v-%v 范围内，实际是 %v", name, min, max, *v)
+	}
+	*dst = *v
 	return nil
 }
 
