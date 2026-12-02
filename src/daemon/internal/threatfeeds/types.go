@@ -20,6 +20,9 @@ type RefreshResult struct {
 	Entries []FeedEntry
 	// Err 是刷新过程中的错误（网络、解析等）。
 	Err error
+	// FromCache 表示本轮条目来自上次成功保存的本地原文（拉取失败后的回退），
+	// 而不是刚拉到的数据。
+	FromCache bool
 	// Duration 是刷新耗时。
 	Duration time.Duration
 }

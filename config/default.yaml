@@ -138,6 +138,9 @@ threat_feeds:
   max_retries: 3
   failure_threshold: 3
   cooldown_duration: 3600
+  # 源原文的磁盘缓存目录，留空串关闭。拉取成功后把响应原文写在这里，下次拉取
+  # 失败时用同一解析器重解并照常合并、下发；失败计数与面板 Error 仍按真实结果记。
+  cache_dir: /var/lib/firewall/threat-cache
   sources:
     # IPsum：多源聚合，质量高，每日更新
     - name: ipsum
@@ -181,9 +184,11 @@ threat_feeds:
     sources: []
     # 0 表示永久，名单移除时由同步器撤销
     duration_secs: 0
-    # 下发速率（条/秒，上限 5000）。不得高于内核泛洪闸门 fw_max_bans_per_second，
-    # 否则下发会被闸门拒绝。要把 IPsum 全量（约 19 万条）常驻，需同时调大内核参数
-    # 并提高这里的 max_entries 与 rate_per_sec，详见 docs/zh/configuration/threat-feeds.md。
+    # 下发速率（条/秒，上限 200000）。名单条目（reason 以 "intel:" 开头）走跳过
+    # 内核泛洪闸门的入口，此值只决定 daemon 自己的发送节奏。要把 IPsum 全量
+    # （约 19 万条）常驻，需调大内核封禁表容量并提高这里的 max_entries，全量重建时
+    # 建议把 rate_per_sec 拉到 200000；详见 docs/zh/configuration/threat-feeds.md。
+    # 内核内存按约 192 B/条预留：19 万条约 34 MB，30 万条约 58 MB。
     rate_per_sec: 100
 
 # ============================================================

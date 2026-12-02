@@ -615,10 +615,15 @@ static int fw_ban_insert(u8 af, const void *addr, u8 prefix_len, u32 duration_se
   return 0;
 }
 
-int fw_ban_try_add(u8 af, const void *addr, u8 prefix_len, u32 duration_secs,
-                   const char *reason, const char *jail, bool notify) {
+/*
+ * 封禁插入的公共前半段：参数校验 + 白名单前检。flood_gate 决定是否走泛洪闸门。
+ * 抽出来是为了让「攻击触发的动态封禁」与「情报名单重建」共用同一套校验，只在
+ * 闸门上分叉。
+ */
+static int fw_ban_add_checked(u8 af, const void *addr, u8 prefix_len,
+                              u32 duration_secs, const char *reason,
+                              const char *jail, bool notify, bool flood_gate) {
   bool is_new = false;
-  int ret;
 
   if (!addr || (af != FW_AF_INET && af != FW_AF_INET6))
     return -EINVAL;
@@ -628,17 +633,32 @@ int fw_ban_try_add(u8 af, const void *addr, u8 prefix_len, u32 duration_secs,
     return -EINVAL;
 
   /* 白名单前检：命中即拒绝（白名单优先于封禁）。前缀条目按「网段地址本身是否落在
-   * 白名单覆盖范围内」判断；网段内部的个别白名单主机由热路径的白名单短路保护。 */
+   * 白名单覆盖范围内」判断；网段内部的个别白名单主机由热路径的白名单短路保护。
+   * 情报名单条目同样受这道前检约束。 */
   if (fw_wl_lookup(af, addr)) {
     fw_stat_bump_wl_rejects();
     return -EPERM;
   }
 
-  /* 泛洪闸门：三条封禁路径共用同一道闸。闸门在 fw_ban_insert 内、确认要插入
-   * 新条目之后才扣预算，重复下发已封禁地址不再消耗名额。 */
-  ret = fw_ban_insert(
-    af, addr, prefix_len, duration_secs, reason, jail, notify, &is_new, 0, true);
-  return ret;
+  return fw_ban_insert(af, addr, prefix_len, duration_secs, reason, jail,
+                       notify, &is_new, 0, flood_gate);
+}
+
+int fw_ban_try_add(u8 af, const void *addr, u8 prefix_len, u32 duration_secs,
+                   const char *reason, const char *jail, bool notify) {
+  return fw_ban_add_checked(af, addr, prefix_len, duration_secs, reason, jail, notify, true);
+}
+
+/*
+ * 情报前置名单专用入口：跳过泛洪闸门，其余与 fw_ban_try_add 一致（含白名单前检）。
+ *
+ * 闸门是给「攻击触发的动态封禁」防雪崩用的；名单是 daemon 按源刷新后的批量重建，
+ * 几万到十几万条集中下发会把 200 条/秒的名额占满十几分钟，期间真实攻击封禁全被
+ * -EBUSY 拒绝。识别依据是 reason 的 "intel:" 前缀——读侧遍历同样据此跳过这类条目。
+ */
+int fw_ban_intel_add(u8 af, const void *addr, u8 prefix_len, u32 duration_secs,
+                     const char *reason, const char *jail, bool notify) {
+  return fw_ban_add_checked(af, addr, prefix_len, duration_secs, reason, jail, notify, false);
 }
 
 int fw_ban_del(u8 af, const void *addr, u8 prefix_len, bool notify) {

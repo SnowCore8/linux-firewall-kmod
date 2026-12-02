@@ -148,6 +148,7 @@ type yamlThreatFeeds struct {
 	MaxRetries       *int                    `yaml:"max_retries"`
 	FailureThreshold *int                    `yaml:"failure_threshold"`
 	CooldownDuration *uint32                 `yaml:"cooldown_duration"`
+	CacheDir         *string                 `yaml:"cache_dir"`
 	Sources          []yamlThreatFeedSource  `yaml:"sources"`
 	Preload          *yamlThreatFeedsPreload `yaml:"preload"`
 }
@@ -849,6 +850,9 @@ func applyThreatFeeds(yc *yamlConfig, cfg *Config) error {
 	if err := setU32Bounded(&cfg.ThreatFeeds.CooldownDuration, tf.CooldownDuration, 0, 86400, "threat_feeds.cooldown_duration"); err != nil {
 		return err
 	}
+	if tf.CacheDir != nil {
+		cfg.ThreatFeeds.CacheDir = strings.TrimSpace(*tf.CacheDir)
+	}
 	// 情报源列表：YAML 给出完整列表时替换默认值
 	if len(tf.Sources) > 0 {
 		cfg.ThreatFeeds.Sources = make([]ThreatFeedSourceConfig, 0, len(tf.Sources))
@@ -898,8 +902,10 @@ func applyThreatFeeds(yc *yamlConfig, cfg *Config) error {
 			return err
 		}
 		if p.RatePerSec != nil {
-			if *p.RatePerSec < 1 || *p.RatePerSec > 5000 {
-				return fmt.Errorf("threat_feeds.preload.rate_per_sec 必须在 1-5000 范围内（不得超过内核泛洪闸门 fw_max_bans_per_second 的常见上限），实际是 %d", *p.RatePerSec)
+			// 内核已对 reason 以 "intel:" 开头的条目跳过泛洪闸门，名单下发不再
+			// 受 fw_max_bans_per_second 约束；这里只是 daemon 自身的节流上限。
+			if *p.RatePerSec < 1 || *p.RatePerSec > 200000 {
+				return fmt.Errorf("threat_feeds.preload.rate_per_sec 必须在 1-200000 范围内，实际是 %d", *p.RatePerSec)
 			}
 			cfg.ThreatFeeds.Preload.RatePerSec = *p.RatePerSec
 		}

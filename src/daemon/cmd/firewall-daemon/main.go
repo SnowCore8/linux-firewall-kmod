@@ -467,6 +467,7 @@ func run(args []string) error {
 			MaxRetries:       cfg.ThreatFeeds.MaxRetries,
 			FailureThreshold: cfg.ThreatFeeds.FailureThreshold,
 			CooldownDuration: time.Duration(cfg.ThreatFeeds.CooldownDuration) * time.Second,
+			CacheDir:         cfg.ThreatFeeds.CacheDir,
 		}
 		for _, s := range cfg.ThreatFeeds.Sources {
 			feedCfg.Sources = append(feedCfg.Sources, threatfeeds.SourceConfig{

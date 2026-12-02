@@ -36,6 +36,9 @@ type Config struct {
 	FailureThreshold int `yaml:"failure_threshold"`
 	// CooldownDuration 是熔断冷却时长，默认 1 小时。
 	CooldownDuration time.Duration `yaml:"cooldown_duration"`
+	// CacheDir 是情报源原文的磁盘缓存目录：拉取失败时回退解析上次成功保存的
+	// 原文，避免外网不可达时名单完全缺失。空字符串关闭磁盘缓存。
+	CacheDir string `yaml:"cache_dir"`
 	// Sources 是配置的情报源列表。
 	Sources []SourceConfig `yaml:"sources"`
 }
@@ -51,6 +54,7 @@ func DefaultConfig() Config {
 		MaxRetries:       3,
 		FailureThreshold: 3,
 		CooldownDuration: 1 * time.Hour,
+		CacheDir:         "/var/lib/firewall/threat-cache",
 		Sources: []SourceConfig{
 			{
 				Name:       "ipsum",

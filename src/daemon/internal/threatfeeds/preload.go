@@ -38,7 +38,8 @@ type PreloadConfig struct {
 	Sources []string
 	// DurationSecs 是下发条目的时长；0 表示永久（名单移除时由同步器撤销）。
 	DurationSecs uint32
-	// RatePerSec 是每秒下发条数，默认 100，低于内核对外的 200 条/秒泛洪闸门。
+	// RatePerSec 是每秒下发条数，默认 100。内核只对非名单条目扣泛洪闸门，
+	// "intel:" 条目不受 200 条/秒限制；全量重建时可调大到 20 万。
 	RatePerSec int
 }
 

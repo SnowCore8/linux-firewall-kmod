@@ -272,6 +272,9 @@ type ThreatFeedsConfig struct {
 	FailureThreshold int
 	// CooldownDuration 是熔断冷却时长（秒），默认 3600（1 小时）。
 	CooldownDuration uint32
+	// CacheDir 是情报源原文的磁盘缓存目录：拉取失败时用上次成功保存的原文重新
+	// 解析，避免外网不可达时名单完全缺失。空字符串关闭缓存。
+	CacheDir string
 	// Sources 是配置的情报源列表。
 	Sources []ThreatFeedSourceConfig
 	// Preload 是情报名单前置拦截配置：把缓存里的名单下发到内核封禁表，命中流量在
@@ -292,7 +295,8 @@ type ThreatFeedsPreloadConfig struct {
 	Sources []string
 	// DurationSecs 是下发时长；0 表示永久，名单移除时由同步器撤销。
 	DurationSecs uint32
-	// RatePerSec 是每秒下发条数，默认 100，必须低于内核 200 条/秒的泛洪闸门。
+	// RatePerSec 是每秒下发条数，默认 100。内核已对 reason 以 "intel:" 开头的条目
+	// 跳过泛洪闸门，全量名单重建时可调到 20 万（配置上限）；它只决定发送节奏。
 	RatePerSec int
 }
 
@@ -321,6 +325,7 @@ func DefaultThreatFeedsConfig() ThreatFeedsConfig {
 		MaxRetries:       3,
 		FailureThreshold: 3,
 		CooldownDuration: 3600, // 1 小时
+		CacheDir:         "/var/lib/firewall/threat-cache",
 		Preload: ThreatFeedsPreloadConfig{
 			Enabled:       false, // 直接改现网封禁行为，需显式开启
 			MaxEntries:    20000,

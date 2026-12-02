@@ -32,6 +32,8 @@ type FeedManager struct {
 	cache     *FeedCache
 	scheduler *Scheduler
 	http      *HTTPClient
+	// disk 是每个源最近一次成功拉取的原文缓存；配置 cache_dir 为空时为 nil。
+	disk *diskCache
 
 	mu         sync.RWMutex
 	lastUpdate time.Time
@@ -83,6 +85,7 @@ func NewFeedManager(cfg Config) (*FeedManager, error) {
 		cfg:       cfg,
 		cache:     NewFeedCache(),
 		http:      NewHTTPClient(cfg.HTTPTimeout, cfg.MaxRetries),
+		disk:      newDiskCache(cfg.CacheDir),
 		stats:     make(map[string]*SourceStats),
 		ctx:       ctx,
 		cancel:    cancel,
@@ -217,26 +220,42 @@ func (m *FeedManager) RefreshAll(ctx context.Context) error {
 
 	// 聚合结果
 	var firstErr error
-	hasSuccess := false
+	// freshOK 表示有源真正拉取成功；mergedAny 表示有源产出了可入缓存的条目（含缓存回退）。
+	// 两者都必须触发前置下发，但 lastUpdate 只记录真正的成功：把回退记成「刚同步过」
+	// 会让面板上的同步时间永远新鲜，掩盖外网长期不可达的事实。
+	freshOK := false
+	mergedAny := false
 	for result := range results {
 		m.updateSourceStats(result)
 		if result.Err != nil {
-			slog.Warn("情报源刷新失败", "source", result.Source, "error", result.Err)
+			// 拉取失败但有本地缓存：条目照常合并并触发前置下发，失败计数与熔断
+			// 仍按真实结果记；日志用 WARN 区分，不冒充刷新成功。
+			if result.FromCache && len(result.Entries) > 0 {
+				mergedAny = true
+				m.cache.Merge(result.Entries)
+				slog.Warn("情报源拉取失败，改用本地缓存",
+					"source", result.Source, "entries", len(result.Entries), "error", result.Err)
+			} else {
+				slog.Warn("情报源刷新失败", "source", result.Source, "error", result.Err)
+			}
 			if firstErr == nil {
 				firstErr = result.Err
 			}
 			continue
 		}
-		hasSuccess = true
+		freshOK = true
+		mergedAny = true
 		m.cache.Merge(result.Entries)
 		slog.Info("情报源刷新成功", "source", result.Source, "entries", len(result.Entries), "duration", result.Duration)
 	}
 
-	// 仅在有源刷新成功时更新 lastUpdate，避免全失败时误导 API 消费者
-	if hasSuccess {
+	if freshOK {
 		m.mu.Lock()
 		m.lastUpdate = time.Now()
 		m.mu.Unlock()
+	}
+	// 只有缓存回退时也下发：否则外网不可达的机器重启后内核里一条名单都没有。
+	if mergedAny {
 		m.firePreload()
 	}
 
@@ -288,6 +307,10 @@ func (m *FeedManager) refreshOne(ctx context.Context, src FeedSource) RefreshRes
 
 	data, err := m.http.Fetch(ctx, src.URL())
 	if err != nil {
+		if cached, ok := m.refreshFromCache(src, err); ok {
+			cached.Duration = time.Since(start)
+			return cached
+		}
 		return RefreshResult{
 			Source:   src.Name(),
 			Err:      err,
@@ -315,11 +338,43 @@ func (m *FeedManager) refreshOne(ctx context.Context, src FeedSource) RefreshRes
 		}
 	}
 
+	if m.disk != nil {
+		if err := m.disk.save(src.Name(), data); err != nil {
+			slog.Warn("情报源缓存写入失败", "source", src.Name(), "error", err)
+		}
+	}
+
 	return RefreshResult{
 		Source:   src.Name(),
 		Entries:  entries,
 		Duration: time.Since(start),
 	}
+}
+
+// refreshFromCache 在拉取失败时用上次成功保存的原文重新解析。
+//
+// 返回 ok=false 表示没有可用缓存，或缓存也解析不出条目——调用方按原拉取错误上报。
+// 命中时仍保留 Err（本次拉取确实失败，失败计数与熔断照常），但带上 Entries 与
+// FromCache：聚合层会照常合并这些条目并触发前置下发，否则外网不可达的机器会完全
+// 没有名单。数据来自缓存的事实由 WARN 日志与 FromCache 字段区分，不冒充刷新成功。
+func (m *FeedManager) refreshFromCache(src FeedSource, fetchErr error) (RefreshResult, bool) {
+	if m.disk == nil {
+		return RefreshResult{}, false
+	}
+	data, err := m.disk.load(src.Name())
+	if err != nil {
+		return RefreshResult{}, false
+	}
+	entries, err := src.Parse(data)
+	if err != nil || len(entries) == 0 {
+		return RefreshResult{}, false
+	}
+	return RefreshResult{
+		Source:    src.Name(),
+		Entries:   entries,
+		FromCache: true,
+		Err:       fetchErr,
+	}, true
 }
 
 // updateSourceStats 更新源统计信息，包含熔断器逻辑。

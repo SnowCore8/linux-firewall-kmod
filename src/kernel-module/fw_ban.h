@@ -54,6 +54,14 @@ int fw_ban_del(u8 af, const void *addr, u8 prefix_len, bool notify);
 int fw_ban_try_add(u8 af, const void *addr, u8 prefix_len, u32 duration_secs,
                    const char *reason, const char *jail, bool notify);
 
+/*
+ * 情报前置名单专用入口：与 fw_ban_try_add 同语义（含白名单前检与容量检查），
+ * 但**跳过泛洪闸门**。名单是一次性批量重建，不能与攻击触发的动态封禁抢闸门
+ * 名额；调用方负责用 reason 的 "intel:" 前缀标记这类条目。
+ */
+int fw_ban_intel_add(u8 af, const void *addr, u8 prefix_len, u32 duration_secs,
+                     const char *reason, const char *jail, bool notify);
+
 /* 条目计数（stats 与容量判定用） */
 u32 fw_ban_count(void);
 /*

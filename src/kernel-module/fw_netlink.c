@@ -1072,9 +1072,15 @@ static void fw_nl_handle_ban(u32 portid, u16 type, u8 af, u8 prefix_len,
     return;
   }
 
-  /* 封禁理由缺省为 "manual"，便于在 bans 列表里辨识来源 */
-  ret = fw_ban_try_add(
-    af, addr, prefix_len, duration, reason[0] ? reason : "manual", NULL, true);
+  /* 封禁理由缺省为 "manual"，便于在 bans 列表里辨识来源。
+   * 情报前置条目（reason 以 "intel:" 开头）走跳过泛洪闸门的入口：名单重建是
+   * daemon 的一次性批量下发，与攻击触发的动态封禁共用 200 条/秒的闸门会把真正
+   * 的实时封禁挤掉。白名单前检与容量检查仍照常生效。 */
+  if (strncmp(reason, FW_BAN_REASON_INTEL_PREFIX, FW_BAN_REASON_INTEL_PREFIX_LEN) == 0)
+    ret = fw_ban_intel_add(af, addr, prefix_len, duration, reason, NULL, true);
+  else
+    ret = fw_ban_try_add(
+      af, addr, prefix_len, duration, reason[0] ? reason : "manual", NULL, true);
   if (ret)
     fw_nl_send_cmd_result(portid, type, ret, af, addr);
 }
