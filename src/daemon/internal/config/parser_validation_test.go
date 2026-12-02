@@ -141,6 +141,7 @@ func TestValidateThreatFeedURL(t *testing.T) {
 	}{
 		{name: "whitelisted https", url: "https://raw.githubusercontent.com/stamparm/ipsum/master/ipsum.txt", wantErr: ""},
 		{name: "whitelisted https with port", url: "https://www.dshield.org:443/block.txt", wantErr: ""},
+		{name: "dshield isc endpoint", url: "https://isc.sans.edu/block.txt", wantErr: ""},
 		{name: "whitelisted http rejected", url: "http://lists.blocklist.de/lists/all.txt", wantErr: "只允许 https"},
 		{name: "non-whitelisted https rejected", url: "https://example.com/feed.txt", wantErr: "域名不在情报源白名单中"},
 		{name: "empty string", url: "", wantErr: "URL 不能为空"},

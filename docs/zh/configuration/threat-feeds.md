@@ -97,18 +97,18 @@ FireHOL 维护的保守名单，误报最低。
 
 #### DShield
 
-老牌扫描者 IP 名单，稳定性好。
+老牌扫描者 IP 名单，每日更新。名单由 SANS ISC 提供：`www.dshield.org` 的地址现返回 Cloudflare 403，配置须指向 ISC 入口。
 
 ```yaml
 - name: dshield
-  url: https://www.dshield.org/block.txt
+  url: https://isc.sans.edu/block.txt
   enabled: true
   category: scanner
   confidence: 0.7
 ```
 
-- **格式**：TSV（Tab 分隔），列：`start_ip\tend_ip\tcount\tname`
-- **条目数**：~1K
+- **格式**：TSV（Tab 分隔），列：`start_ip\tend_ip\tprefixlen\tcount\tname\tcountry\tcontact`；解析时按 `start_ip` + `prefixlen` 建网段
+- **条目数**：20 条网段（Top 20 推荐封禁名单，每行一个 /24 或更短前缀）
 - **更新频率**：每日
 - **特点**：专注扫描者 IP
 
@@ -298,6 +298,6 @@ sudo systemctl restart firewall-daemon
 
 - [IPsum 项目](https://github.com/stamparm/ipsum)
 - [FireHOL 黑名单](https://github.com/firehol/blocklist-ipsets)
-- [DShield 黑名单](https://www.dshield.org/block.txt)
+- [DShield 黑名单](https://isc.sans.edu/block.txt)
 - [Blocklist.de](https://www.blocklist.de/)
 - [Feodo Tracker](https://feodotracker.abuse.ch/)

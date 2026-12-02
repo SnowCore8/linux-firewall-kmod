@@ -151,9 +151,9 @@ threat_feeds:
       enabled: true
       category: abuse
       confidence: 0.85
-    # DShield：老牌名单，稳定性好，每日更新
+    # DShield：老牌名单，每日更新；名单现由 SANS ISC 提供，www.dshield.org 返回 403
     - name: dshield
-      url: https://www.dshield.org/block.txt
+      url: https://isc.sans.edu/block.txt
       enabled: true
       category: scanner
       confidence: 0.7

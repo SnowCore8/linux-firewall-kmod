@@ -18,6 +18,7 @@
 - **持久层读写分流** - 写走单写连接，全部 `SELECT` 走独立只读连接池，面板分析查询不再占住判定链路的写连接
 - **SSE 周期推送** - `webui.sse_push_interval` 有了消费点：逐拍重读配置并强制发布四域快照，安静时段不再等下一次变更
 - **封禁次数缓存重载** - `ban_history` 按保留期清理后同步重载进程内封禁计数
+- **DShield 源改用 SANS ISC 入口** - `www.dshield.org/block.txt` 现返回 Cloudflare 403，默认 URL 改为 `https://isc.sans.edu/block.txt`（同一份名单，TSV 列 `start/end/prefixlen/…`）；白名单增补该域名并保留旧域名以兼容既有配置
 
 ### 配置回写
 - **目录模式支持面板保存** - `PUT /config` 不再在目录部署下回 40004：写 `<dir>/_webui.yaml`（webui / ddos / capacity 与三个功能开关），jail 启停写 `<dir>/_jail_enabled.yaml`；两者都是 `_` 前缀的运行期覆盖文件，加载时最后合并，运维的预置文件一字不动

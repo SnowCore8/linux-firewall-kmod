@@ -318,7 +318,7 @@ func DefaultThreatFeedsConfig() ThreatFeedsConfig {
 			},
 			{
 				Name:       "dshield",
-				URL:        "https://www.dshield.org/block.txt",
+				URL:        "https://isc.sans.edu/block.txt",
 				Enabled:    true,
 				Category:   "scanner",
 				Confidence: 0.7,

@@ -874,7 +874,8 @@ func applyThreatFeeds(yc *yamlConfig, cfg *Config) error {
 // 必然被拒的 URL：否则一份「配置成功、却从未同步」的源只会被误读成远端故障。
 var allowedThreatFeedHosts = map[string]bool{
 	"raw.githubusercontent.com": true, // IPsum, FireHOL
-	"www.dshield.org":           true, // DShield
+	"isc.sans.edu":              true, // DShield block.txt 的现行入口（SANS ISC）
+	"www.dshield.org":           true, // 旧入口，现返回 Cloudflare 403；保留以兼容既有配置
 	"lists.blocklist.de":        true, // Blocklist.de
 	"feodotracker.abuse.ch":     true, // Feodo Tracker
 }
