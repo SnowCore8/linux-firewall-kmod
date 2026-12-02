@@ -16,24 +16,12 @@ func (db *DB) StartReputationRecoveryScheduler(interval time.Duration, recoveryR
 	if maxScore <= 0 {
 		maxScore = 100
 	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-stopCh:
-				return
-			case <-ticker.C:
-				recovered, err := db.RecoverReputation(recoveryRate, maxScore)
-				if err != nil {
-					db.logger.Error("reputation recovery failed", "error", err)
-				} else if recovered > 0 {
-					db.logger.Info("reputation recovered", "count", recovered)
-				}
-			}
+	return runPeriodic(interval, stopCh, func() {
+		recovered, err := db.RecoverReputation(recoveryRate, maxScore)
+		if err != nil {
+			db.logger.Error("reputation recovery failed", "error", err)
+		} else if recovered > 0 {
+			db.logger.Info("reputation recovered", "count", recovered)
 		}
-	}()
-	return done
+	})
 }

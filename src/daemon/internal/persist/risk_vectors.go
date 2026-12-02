@@ -213,23 +213,11 @@ func (db *DB) StartRiskVectorDecayScheduler(interval time.Duration, stopCh <-cha
 	if interval <= 0 {
 		interval = defaultRiskVectorDecayInterval
 	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-stopCh:
-				return
-			case <-ticker.C:
-				if err := db.BatchDecayVectors(time.Now().Unix()); err != nil {
-					db.logger.Error("risk vector decay failed", "error", err)
-				}
-			}
+	return runPeriodic(interval, stopCh, func() {
+		if err := db.BatchDecayVectors(time.Now().Unix()); err != nil {
+			db.logger.Error("risk vector decay failed", "error", err)
 		}
-	}()
-	return done
+	})
 }
 
 // DeleteRiskVector 删除指定 IP 的向量记录。

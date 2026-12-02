@@ -413,21 +413,9 @@ func (db *DB) StartCleanupScheduler(interval time.Duration, retentionDays int, s
 	if interval <= 0 {
 		interval = 1 * time.Hour
 	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-stopCh:
-				return
-			case <-ticker.C:
-				if err := db.CleanupExpired(retentionDays); err != nil {
-					db.logger.Error("cleanup failed", "error", err)
-				}
-			}
+	return runPeriodic(interval, stopCh, func() {
+		if err := db.CleanupExpired(retentionDays); err != nil {
+			db.logger.Error("cleanup failed", "error", err)
 		}
-	}()
-	return done
+	})
 }
