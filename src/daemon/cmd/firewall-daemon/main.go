@@ -389,7 +389,8 @@ func run(args []string) error {
 		}
 		portsToken := runtime.NewShutdown()
 		sup.Spawn("protected-ports", portsToken, func() {
-			pushProtectedPorts(true)
+			// 首次下发不在这里：租约确认前内核丢弃一切指令（dmesg 记「无守护进程注册」），
+			// 首次由 OnLeaseClaimed 强制补发；这里只负责周期重扫监听端口。
 			ticker := time.NewTicker(30 * time.Second)
 			defer ticker.Stop()
 			for {
@@ -700,6 +701,9 @@ func run(args []string) error {
 				// 租约确认后才轮到情报前置：注册前内核丢弃一切指令，这时下发只会
 				// 被静默丢掉。先清上一进程遗留的 intel 条目，再按当前缓存重建。
 				if kernelClient != nil {
+					if preloadRT != nil {
+						preloadRT.MarkLeaseClaimed()
+					}
 					go func() {
 						pruneIntelBans(kernelClient, logger)
 						if preloadRT != nil && feedMgr != nil {
