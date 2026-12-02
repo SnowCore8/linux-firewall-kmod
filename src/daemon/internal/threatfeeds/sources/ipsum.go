@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"errors"
 	"io"
-	"log/slog"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -137,52 +136,15 @@ func parseFeedEntry(text, source, category string, confidence float64, expiresAt
 	}, true, false
 }
 
-// logRejectedPrefixes 在本次解析有被前缀规则拒绝的条目时上报一次，避免逐行刷屏。
-func logRejectedPrefixes(source string, rejected int) {
-	if rejected == 0 {
-		return
-	}
-	slog.Warn("情报源条目被前缀下限或未指定网段规则拒绝",
-		"source", source,
-		"count", rejected,
-		"min_ipv4_bits", minIPv4PrefixBits,
-		"min_ipv6_bits", minIPv6PrefixBits)
-}
-
 // parseIPList 解析纯 IP 列表（每行一个 IP 或 CIDR）。
 func parseIPList(data []byte, source, category string, confidence float64, expiresAt time.Time) ([]FeedEntry, error) {
-	sink := newEntrySink(source)
-	rejected := 0
-	err := forEachLine(data, func(raw string) {
-		if sink.full() {
-			return
-		}
-		line := strings.TrimSpace(raw)
-		if line == "" || strings.HasPrefix(line, "#") {
-			return
-		}
-
-		// 移除行内注释
+	return parseFeedLines(data, source, category, confidence, expiresAt, func(line string) (string, float64, bool) {
+		// 行内注释：FireHOL / Blocklist.de 允许在地址后写 `#` 说明。
 		if idx := strings.Index(line, "#"); idx >= 0 {
 			line = strings.TrimSpace(line[:idx])
 		}
-		if line == "" {
-			return
-		}
-
-		entry, ok, bad := parseFeedEntry(line, source, category, confidence, expiresAt)
-		if bad {
-			rejected++
-		}
-		if ok {
-			sink.add(entry)
-		}
+		return line, 0, line != ""
 	})
-	if err != nil {
-		return nil, err
-	}
-	logRejectedPrefixes(source, rejected)
-	return sink.finish(), nil
 }
 
 // ipsumConfidenceCountStep 是每个额外命中源带来的置信度增量。
@@ -225,16 +187,7 @@ func (s *IpsumSource) URL() string { return s.url }
 // ipsum 格式为 `IP\tCOUNT`（如 `45.148.10.151\t10`），需先按 Tab 分割取 IP 部分。
 func (s *IpsumSource) Parse(data []byte) ([]FeedEntry, error) {
 	expiresAt := time.Now().Add(25 * time.Hour)
-	sink := newEntrySink(s.Name())
-	rejected := 0
-	err := forEachLine(data, func(raw string) {
-		if sink.full() {
-			return
-		}
-		line := strings.TrimSpace(raw)
-		if line == "" || strings.HasPrefix(line, "#") {
-			return
-		}
+	return parseFeedLines(data, s.Name(), s.category, s.confidence, expiresAt, func(line string) (string, float64, bool) {
 		// ipsum 格式：IP\tCOUNT。COUNT 派生的置信度让预算按质量截断；
 		// 无 COUNT（纯 IP 行）时保持配置基数。
 		count := 0
@@ -245,20 +198,6 @@ func (s *IpsumSource) Parse(data []byte) ([]FeedEntry, error) {
 				count = n
 			}
 		}
-		if line == "" {
-			return
-		}
-		entry, ok, bad := parseFeedEntry(line, s.Name(), s.category, ipsumConfidence(s.confidence, count), expiresAt)
-		if bad {
-			rejected++
-		}
-		if ok {
-			sink.add(entry)
-		}
+		return line, ipsumConfidence(s.confidence, count), line != ""
 	})
-	if err != nil {
-		return nil, err
-	}
-	logRejectedPrefixes(s.Name(), rejected)
-	return sink.finish(), nil
 }

@@ -12,45 +12,16 @@ import (
 // 单个 /32，条目覆盖面缩小 256 倍。第三列是合法前缀长度时按网段建条目，否则退回
 // 单地址（格式变化时宁可按原样解析，也不整源丢弃）。
 func parseTSV(data []byte, source, category string, confidence float64, expiresAt time.Time) ([]FeedEntry, error) {
-	sink := newEntrySink(source)
-	rejected := 0
-	err := forEachLine(data, func(raw string) {
-		if sink.full() {
-			return
-		}
-		line := strings.TrimSpace(raw)
-		if line == "" || strings.HasPrefix(line, "#") {
-			return
-		}
-
+	return parseFeedLines(data, source, category, confidence, expiresAt, func(line string) (string, float64, bool) {
 		fields := strings.Split(line, "\t")
-		if len(fields) < 1 {
-			return
-		}
-
 		ipStr := strings.TrimSpace(fields[0])
-		if ipStr == "" {
-			return
-		}
 		if len(fields) >= 3 {
 			if bits, err := strconv.Atoi(strings.TrimSpace(fields[2])); err == nil && bits >= 0 && bits <= 32 {
 				ipStr = ipStr + "/" + strconv.Itoa(bits)
 			}
 		}
-
-		entry, ok, bad := parseFeedEntry(ipStr, source, category, confidence, expiresAt)
-		if bad {
-			rejected++
-		}
-		if ok {
-			sink.add(entry)
-		}
+		return ipStr, 0, ipStr != ""
 	})
-	if err != nil {
-		return nil, err
-	}
-	logRejectedPrefixes(source, rejected)
-	return sink.finish(), nil
 }
 
 // DShieldSource 是 DShield 情报源适配器。

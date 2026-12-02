@@ -13,20 +13,10 @@ import (
 // 字段里，netip 解析必然失败，整源被当成坏数据熔断。逐行交给 encoding/csv 解引号；
 // LazyQuotes 容忍个别畸形行，FieldsPerRecord=-1 不要求各行列数一致。
 func parseCSV(data []byte, source, category string, confidence float64, expiresAt time.Time) ([]FeedEntry, error) {
-	sink := newEntrySink(source)
-	rejected := 0
-	err := forEachLine(data, func(raw string) {
-		if sink.full() {
-			return
-		}
-		line := strings.TrimSpace(raw)
-		if line == "" || strings.HasPrefix(line, "#") {
-			return
-		}
-
-		// 跳过表头
-		if strings.HasPrefix(strings.ToLower(line), "first_seen") || strings.HasPrefix(strings.ToLower(line), "# first") {
-			return
+	return parseFeedLines(data, source, category, confidence, expiresAt, func(line string) (string, float64, bool) {
+		// 跳过表头：首行是 `First seen,IP address,...`，按逗号切出来的是列名。
+		if strings.HasPrefix(strings.ToLower(line), "first_seen") {
+			return "", 0, false
 		}
 
 		reader := csv.NewReader(strings.NewReader(line))
@@ -34,28 +24,13 @@ func parseCSV(data []byte, source, category string, confidence float64, expiresA
 		reader.LazyQuotes = true
 		fields, err := reader.Read()
 		if err != nil || len(fields) < 2 {
-			return
+			return "", 0, false
 		}
 
 		// Feodo 格式：IP 在第二列（索引 1）
 		ipStr := strings.TrimSpace(fields[1])
-		if ipStr == "" {
-			return
-		}
-
-		entry, ok, bad := parseFeedEntry(ipStr, source, category, confidence, expiresAt)
-		if bad {
-			rejected++
-		}
-		if ok {
-			sink.add(entry)
-		}
+		return ipStr, 0, ipStr != ""
 	})
-	if err != nil {
-		return nil, err
-	}
-	logRejectedPrefixes(source, rejected)
-	return sink.finish(), nil
 }
 
 // FeodoSource 是 Feodo Tracker 情报源适配器。
