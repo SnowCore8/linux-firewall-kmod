@@ -23,6 +23,13 @@ const (
 	DefaultPreloadRatePerSec = 100
 )
 
+// maxQueuedOps 是下发队列的缓冲上限（条）。
+//
+// 缓冲只吸收发送节奏的抖动，与名单规模无关：按 MaxEntries*2 预分配通道时，
+// 18.8 万条的一次全量重建仅通道本身就占二十多兆。Sync 在队列满时阻塞，由
+// worker 的实际发送速率限流。
+const maxQueuedOps = 1024
+
 // PreloadConfig 是「情报名单前置拦截」的配置。
 //
 // 与 threat_feeds.enabled 的关系：总开关关闭时前置同步也不跑；这里是它的子开关，
@@ -91,6 +98,9 @@ type Preloader struct {
 	wg        sync.WaitGroup
 	closeOnce sync.Once
 
+	// syncMu 串行化 Sync：两次并发同步会各自基于旧 applied 求差，把同一条下发两次。
+	syncMu sync.Mutex
+
 	mu      sync.Mutex
 	closed  bool
 	applied map[string]preloadTarget
@@ -120,7 +130,7 @@ func NewPreloader(cfg PreloadConfig, sink BanSyncer, logger *slog.Logger) *Prelo
 		cfg:     cfg,
 		sink:    sink,
 		logger:  logger,
-		ops:     make(chan preloadOp, cfg.MaxEntries*2+1024),
+		ops:     make(chan preloadOp, maxQueuedOps),
 		stop:    make(chan struct{}),
 		applied: make(map[string]preloadTarget),
 	}
@@ -132,11 +142,16 @@ func NewPreloader(cfg PreloadConfig, sink BanSyncer, logger *slog.Logger) *Prelo
 // Sync 用一份完整快照替换前置名单。
 //
 // 必须是全量快照：增删都按「目标集 vs 已下发集」求差，增量输入会把未出现的条目
-// 误判为需要撤销。
+// 误判为需要撤销。entries 的所有权随调用转入：本函数会原地过滤与排序，调用方
+// 不得再使用该切片。
 func (p *Preloader) Sync(entries []FeedEntry) {
 	if p == nil || p.sink == nil || !p.cfg.Enabled {
 		return
 	}
+
+	// 同步之间必须串行：否则两次调用各自基于旧的 applied 求差，同一条会被下发两次。
+	p.syncMu.Lock()
+	defer p.syncMu.Unlock()
 
 	var sourceFilter map[string]bool
 	if len(p.cfg.Sources) > 0 {
@@ -146,7 +161,9 @@ func (p *Preloader) Sync(entries []FeedEntry) {
 		}
 	}
 
-	candidates := make([]FeedEntry, 0, len(entries))
+	// entries 是缓存快照的副本，所有权已在调用时转入：原地过滤与排序，省掉一份
+	// 十几万条的候选副本（18.4 万条约 15 MB）。
+	candidates := entries[:0]
 	for _, e := range entries {
 		if e.Confidence < p.cfg.MinConfidence {
 			continue
@@ -180,6 +197,9 @@ func (p *Preloader) Sync(entries []FeedEntry) {
 		return a.IP.String() < b.IP.String()
 	})
 
+	// 同一来源的 reason 只分配一次：18 万条各拼一份字符串会让常驻的 applied
+	// 表多背几兆。
+	reasons := make(map[string]string, 8)
 	target := make(map[string]preloadTarget, len(candidates))
 	for _, e := range candidates {
 		if len(target) >= p.cfg.MaxEntries {
@@ -190,10 +210,15 @@ func (p *Preloader) Sync(entries []FeedEntry) {
 		if _, ok := target[key]; ok {
 			continue
 		}
+		reason, ok := reasons[e.Source]
+		if !ok {
+			reason = preloadReason(e.Source)
+			reasons[e.Source] = reason
+		}
 		target[key] = preloadTarget{
 			addr:   pfx.Addr(),
 			prefix: uint8(pfx.Bits()),
-			reason: preloadReason(e.Source),
+			reason: reason,
 		}
 	}
 
@@ -202,48 +227,71 @@ func (p *Preloader) Sync(entries []FeedEntry) {
 		p.mu.Unlock()
 		return
 	}
-	ops := make([]preloadOp, 0, len(target))
-	for key, tgt := range target {
-		if _, ok := p.applied[key]; !ok {
-			ops = append(ops, preloadOp{ban: true, key: key, target: tgt})
-		}
-	}
-	for key, tgt := range p.applied {
-		if _, ok := target[key]; !ok {
-			ops = append(ops, preloadOp{ban: false, key: key, target: tgt})
-		}
-	}
-	p.pending += len(ops)
 	p.target = len(target)
 	p.skipped = len(candidates) - len(target)
-	applied := len(p.applied)
+	appliedBefore := len(p.applied)
 	skipped := p.skipped
+	// 撤销集合在锁内一次取齐：applied 只由 worker 追加、撤销只有本函数做，
+	// 取快照后不会被别处改写。通常为空，最坏是一次全量替换。
+	var revokes []preloadOp
+	for key, tgt := range p.applied {
+		if _, ok := target[key]; !ok {
+			revokes = append(revokes, preloadOp{ban: false, key: key, target: tgt})
+		}
+	}
 	p.mu.Unlock()
 
+	// 下发不再先物化一份与名单等长的 ops 切片：逐条确认、逐条入队，队列满时
+	// 阻塞在 enqueue 上，内存占用与发送速度挂钩，而不是与名单规模挂钩。
 	queued := 0
-	for _, op := range ops {
-		select {
-		case p.ops <- op:
-			queued++
-		case <-p.stop:
-			// 关闭中：剩余条目不处理，下次启动的 prune + Snapshot 会重建名单。
-			p.mu.Lock()
-			p.pending -= len(ops) - queued
-			p.mu.Unlock()
+	for key, tgt := range target {
+		p.mu.Lock()
+		_, done := p.applied[key]
+		closed := p.closed
+		p.mu.Unlock()
+		if closed {
 			return
-		default:
-			// 队列满只可能发生在上一轮仍在排空时；丢掉本轮差额，下次刷新会重算。
-			p.mu.Lock()
-			p.pending--
-			p.mu.Unlock()
-			p.logger.Warn("前置名单队列已满，本轮部分条目延后", "key", op.key)
 		}
+		if done {
+			continue
+		}
+		if !p.enqueue(preloadOp{ban: true, key: key, target: tgt}) {
+			return
+		}
+		queued++
+	}
+	for _, op := range revokes {
+		if !p.enqueue(op) {
+			return
+		}
+		queued++
 	}
 
 	if queued > 0 {
 		p.logger.Info("前置名单已同步",
-			"target", len(target), "applied", applied, "queued", queued,
+			"target", len(target), "applied", appliedBefore, "queued", queued,
 			"skipped", skipped, "max_entries", p.cfg.MaxEntries)
+	}
+}
+
+// enqueue 把一条操作送入下发队列；队列满时阻塞，由 worker 的实际发送节奏
+// 限流。返回 false 表示同步器正在关闭，剩余条目不再处理。
+func (p *Preloader) enqueue(op preloadOp) bool {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return false
+	}
+	p.pending++
+	p.mu.Unlock()
+	select {
+	case p.ops <- op:
+		return true
+	case <-p.stop:
+		p.mu.Lock()
+		p.pending--
+		p.mu.Unlock()
+		return false
 	}
 }
 

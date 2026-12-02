@@ -1,6 +1,7 @@
 package threatfeeds
 
 import (
+	"fmt"
 	"net/netip"
 	"sync"
 	"testing"
@@ -185,6 +186,32 @@ func TestPreloaderDiff(t *testing.T) {
 	_, unbans := sink.snapshot()
 	if got := unbans[0].addr.String(); got != "6.0.0.0" || unbans[0].prefix != 8 {
 		t.Fatalf("unexpected unban target: %+v", unbans[0])
+	}
+}
+
+// 超过队列缓冲上限的一批条目必须一条不少：队列满时 Sync 阻塞等待 worker，
+// 而不是像旧实现那样静默丢弃本轮差额。
+func TestPreloaderLargeBatchQueuesAll(t *testing.T) {
+	sink := &fakeSink{}
+	p := newTestPreloader(t, sink, PreloadConfig{
+		MinConfidence: 0.8,
+		MaxEntries:    4000,
+	})
+
+	const total = 3000 // 远大于 maxQueuedOps，必然触发背压
+	entries := make([]FeedEntry, 0, total)
+	for i := 0; i < total; i++ {
+		// 用公网段：私网与保留网段会被 IsUsablePrefix 挡在名单之外，测不到队列。
+		entries = append(entries, entry(fmt.Sprintf("11.%d.%d.0/24", i/256, i%256), "ipsum", 0.9))
+	}
+	p.Sync(entries)
+
+	waitFor(t, func() bool {
+		stats := p.Stats()
+		return stats.Applied == total && stats.Pending == 0
+	})
+	if bansCalls, _ := sink.snapshot(); len(bansCalls) != total {
+		t.Fatalf("下发 %d 条，期望 %d（队列满时不得丢条目）", len(bansCalls), total)
 	}
 }
 
