@@ -22,8 +22,10 @@ ProtectSystem=strict
 # ProtectSystem=strict 把整个文件系统挂成只读，systemd 需把下列每一项 bind-mount 回可写。
 # 条目在启动时必须已存在，否则单元以 226/NAMESPACE 失败在 ExecStart 之前，
 # 守护进程没有机会自行创建日志文件。/var/log/firewall.log 由包 postinst 预创建。
-ReadWritePaths=/var/lib/firewall /var/log/firewall.log
-ReadOnlyPaths=/etc/firewall
+# /etc/firewall 必须是可写目录：面板保存写 <dir>/_webui.yaml、jail 启停写
+# <dir>/_jail_enabled.yaml，两者都是 `_` 前缀的运行期覆盖文件（加载时最后合并）。
+# 把该目录放进 ReadOnlyPaths 会让这两条写路径稳定 EROFS，面板只能显示失败。
+ReadWritePaths=/var/lib/firewall /var/log/firewall.log /etc/firewall
 PrivateTmp=yes
 ProtectHome=yes
 ProtectKernelTunables=yes

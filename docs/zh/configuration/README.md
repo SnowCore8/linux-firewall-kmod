@@ -19,7 +19,8 @@ YAML 配的是守护进程。守护进程通过 netlink 把配置下发进内核
 ## 配置文件的来源
 
 安装后落在 `/etc/firewall/`，服务用 `-C /etc/firewall` 加载。
-`-c` 只给一个文件时，缺省路径是 `/etc/firewall-daemon/config.yml`。
+未指定 `-c` / `-C` 时默认也加载该目录（`config.DefaultConfigDir`）；
+单文件模式用 `-c <文件>` 显式指定。
 目录模式下按文件名字母序合并，`_` 开头的文件最后读。
 
 ## 改配置要跑什么

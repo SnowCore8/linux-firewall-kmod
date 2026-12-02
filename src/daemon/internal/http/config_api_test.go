@@ -414,17 +414,17 @@ func TestUpdateConfigEmptyBodyIsNoOp(t *testing.T) {
 	}
 }
 
-// TestUpdateConfigRejectsDirectoryMode 核对目录部署下的「诚实失败」。
+// TestUpdateConfigWritesDirectoryOverride 核对目录部署下的写回：预置文件一字不动，
+// 改动落到 <dir>/_webui.yaml（运行期覆盖文件，加载时最后合并）。
 //
-// 目录模式里 ConfigFile 为空、组合根把 ConfigDir 交出来，os.ReadFile 撞 EISDIR；旧口径把
-// 它报成「读取配置文件失败」，运维会去查权限或文件是否存在，而真正的原因是这种部署形态
-// 根本没法把改动写回单一文件（systemd 单元还挂着 ReadOnlyPaths=/etc/firewall）。用例盯住：
-// 回 40004、文案点明「目录模式」、目录内容一字未动、活配置与内核下发都没发生。
-func TestUpdateConfigRejectsDirectoryMode(t *testing.T) {
+// 目录是主配置源，面板不可能把改动并回「某一个文件」——写回只新增/替换自己那份覆盖文件，
+// 运维的 jails、正则与凭据不会被面板复刻一份。用例盯住：回 200、预置文件字节不变、
+// 覆盖文件存在且能被目录加载器解出新值、内核下发一次、活配置同步。
+func TestUpdateConfigWritesDirectoryOverride(t *testing.T) {
 	dir := t.TempDir()
-	name := filepath.Join(dir, "10-base.yaml")
+	base := filepath.Join(dir, "10-base.yaml")
 	original := "defaults:\n  max_retries: 3\njails:\n  sshd:\n    enabled: true\n    log_files:\n      - /var/log/auth.log\n"
-	if err := os.WriteFile(name, []byte(original), 0o600); err != nil {
+	if err := os.WriteFile(base, []byte(original), 0o600); err != nil {
 		t.Fatalf("预置配置目录失败: %v", err)
 	}
 
@@ -437,41 +437,88 @@ func TestUpdateConfigRejectsDirectoryMode(t *testing.T) {
 	})
 
 	env, status := putConfig(t, s, `{"rate_warning_pps":60000}`)
+	if status != http.StatusOK || envelopeCode(t, env) != httpcontract.CodeOK {
+		t.Fatalf("目录模式应允许保存: status=%d code=%d msg=%s", status, envelopeCode(t, env), envelopeMessage(t, env))
+	}
+	if got := dataNumber(t, successData(t, env), "rate_warning_pps"); got != 60000 {
+		t.Errorf("响应 rate_warning_pps = %d，期望 60000", got)
+	}
+
+	// 预置文件是运维的，面板不得改写。
+	after, err := os.ReadFile(base)
+	if err != nil {
+		t.Fatalf("重读预置配置失败: %v", err)
+	}
+	if string(after) != original {
+		t.Errorf("目录模式下改写了预置文件:\n%s", after)
+	}
+
+	// 覆盖文件必须真能被加载器看见（校验用的就是这条路）。
+	overlay := filepath.Join(dir, config.RuntimeWebuiFile)
+	if _, err := os.Stat(overlay); err != nil {
+		t.Fatalf("应生成运行期覆盖文件 %s: %v", overlay, err)
+	}
+	reloaded := config.Default()
+	if err := config.LoadConfigDirectory(dir, &reloaded, true); err != nil {
+		t.Fatalf("落盘后目录应能重新加载: %v", err)
+	}
+	if reloaded.Webui.RateWarningPPS != 60000 {
+		t.Errorf("重载后 rate_warning_pps = %d，期望 60000", reloaded.Webui.RateWarningPPS)
+	}
+	if j := reloaded.FindJail("sshd"); j == nil || len(j.LogFiles) == 0 {
+		t.Errorf("覆盖文件不得抹掉预置 jail 的定义: %+v", j)
+	}
+
+	if len(rec.changes) != 1 {
+		t.Errorf("应下发 1 次内核配置，实际 %d 次", len(rec.changes))
+	}
+	if live.Webui.RateWarningPPS != 60000 {
+		t.Errorf("活配置 RateWarningPPS = %d，期望 60000", live.Webui.RateWarningPPS)
+	}
+}
+
+// 目录模式下的取值校验仍在写盘前：拒绝时目录里不多出任何文件，也不下发内核。
+func TestUpdateConfigDirectoryRejectsInvalidValue(t *testing.T) {
+	dir := t.TempDir()
+	base := filepath.Join(dir, "10-base.yaml")
+	original := "jails:\n  sshd:\n    log_files:\n      - /var/log/auth.log\n"
+	if err := os.WriteFile(base, []byte(original), 0o600); err != nil {
+		t.Fatalf("预置配置目录失败: %v", err)
+	}
+
+	live := config.Default()
+	rec := &recordingKernelConfig{}
+	s, _ := newTestServer(t, func(cfg *APIConfig) {
+		cfg.GetConfigPath = func() string { return dir }
+		cfg.GetCurrentConfig = func() *config.Config { return &live }
+		cfg.KernelConfig = rec
+	})
+
+	// 警告阈值不得大于等于严重阈值（默认 200000）。
+	env, status := putConfig(t, s, `{"rate_warning_pps":900000}`)
 	if want := httpcontract.CodeHTTPStatus[httpcontract.Code40004]; status != want {
 		t.Errorf("HTTP 状态 = %d，契约 40004 对应 %d", status, want)
 	}
 	if code := envelopeCode(t, env); code != httpcontract.Code40004 {
 		t.Errorf("code = %d，期望 40004", code)
 	}
-	if msg := envelopeMessage(t, env); !strings.Contains(msg, "目录模式") {
-		t.Errorf("message 未点明部署形态限制（应含「目录模式」）: %q", msg)
-	}
 
-	// 「不尝试写文件」有两层可核对：目录里没有新增条目（临时文件、改名后的文件都没有），
-	// 原文件内容也一字未变。
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatalf("读取配置目录失败: %v", err)
 	}
-	if len(entries) != 1 || entries[0].Name() != filepath.Base(name) {
+	if len(entries) != 1 {
 		names := make([]string, 0, len(entries))
 		for _, e := range entries {
 			names = append(names, e.Name())
 		}
-		t.Errorf("配置目录被改动，条目 = %v，期望只有 %s", names, filepath.Base(name))
+		t.Errorf("被拒绝的更新不应新增文件，目录条目 = %v", names)
 	}
-	after, err := os.ReadFile(name)
-	if err != nil {
-		t.Fatalf("重读配置失败: %v", err)
-	}
-	if string(after) != original {
-		t.Errorf("目录模式下仍改写了文件:\n%s", after)
-	}
-	if live.Webui.RateWarningPPS == 60000 {
+	if live.Webui.RateWarningPPS == 900000 {
 		t.Errorf("被拒绝的更新改动了活配置：RateWarningPPS = %d", live.Webui.RateWarningPPS)
 	}
 	if len(rec.changes) != 0 {
-		t.Errorf("目录模式拒绝了更新，却下发了 %d 次内核配置", len(rec.changes))
+		t.Errorf("被拒绝的更新下发了 %d 次内核配置", len(rec.changes))
 	}
 }
 

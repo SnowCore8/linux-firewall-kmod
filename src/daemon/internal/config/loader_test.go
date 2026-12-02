@@ -3,7 +3,6 @@ package config
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -226,6 +225,15 @@ func TestParseConfigArgsForms(t *testing.T) {
 	if b.ConfigPath != "/tmp/dir" || b.Strict {
 		t.Errorf("解析结果不符: %+v", b)
 	}
+
+	// 不传 -c / -C 时默认加载目录：配置以目录为主，单文件需显式指定。
+	c, err := ParseConfigArgs([]string{"firewall-daemon"})
+	if err != nil || c == nil {
+		t.Fatalf("解析失败: %v", err)
+	}
+	if c.ConfigPath != DefaultConfigDir || !c.Strict {
+		t.Errorf("默认解析结果不符: %+v", c)
+	}
 }
 
 // `--help` 打印帮助并返回 nil 结果，调用方据此退出。
@@ -242,7 +250,50 @@ func TestParseConfigArgsHelp(t *testing.T) {
 // 帮助文本包含关键参数，避免误删。
 func TestHelpMentionsEssentialFlags(t *testing.T) {
 	// PrintHelp 直接写 stdout，此处只校验常量与参数解析契约的一致性。
-	if !strings.Contains(DefaultConfigPath, "config") {
-		t.Errorf("默认配置路径异常: %s", DefaultConfigPath)
+	if DefaultConfigDir != "/etc/firewall" {
+		t.Errorf("默认配置目录异常: %s", DefaultConfigDir)
+	}
+}
+
+// 内存覆盖文件：目录里还没有 `_webui.yaml` 时也要排在最后合并，而且必须能被预置文件看到
+// 的 jail 定义兜住——面板首次保存正属于这种形态。
+func TestLoadConfigDirectoryWithOverrideAppliesLast(t *testing.T) {
+	dir := t.TempDir()
+	writeConfig(t, dir, "10-base.yaml",
+		"webui:\n  sse_push_interval: 3\njails:\n  sshd:\n    enabled: true\n    log_files:\n      - /var/log/auth.log\n")
+
+	override := "webui:\n  sse_push_interval: 9\njails:\n  sshd:\n    cluster:\n      enabled: true\n  ghost:\n    enabled: true\n"
+	cfg := Default()
+	if err := LoadConfigDirectoryWithOverride(dir, &cfg, true, RuntimeWebuiFile, override); err != nil {
+		t.Fatalf("带内存覆盖的目录加载失败: %v", err)
+	}
+
+	if cfg.Webui.SSEPushInterval != 9 {
+		t.Errorf("sse_push_interval = %d，覆盖文件应最后合并（期望 9）", cfg.Webui.SSEPushInterval)
+	}
+	if cfg.ConfigDir != dir || cfg.ConfigFile != "" {
+		t.Errorf("目录模式应设置 ConfigDir 并清空 ConfigFile: dir=%q file=%q", cfg.ConfigDir, cfg.ConfigFile)
+	}
+	if len(cfg.Jails) != 1 {
+		t.Fatalf("覆盖文件不能凭空造 jail，实际 %d 条: %+v", len(cfg.Jails), cfg.Jails)
+	}
+	if !cfg.Jails[0].Cluster.Enabled {
+		t.Error("现存 jail 的 cluster 开关应由覆盖文件写入")
+	}
+}
+
+// 目录里已有同名覆盖文件时，内存版本要取代它而不是叠加：校验结果必须与落盘后的重载一致。
+func TestLoadConfigDirectoryWithOverrideReplacesSameName(t *testing.T) {
+	dir := t.TempDir()
+	writeConfig(t, dir, "10-base.yaml",
+		"webui:\n  sse_push_interval: 3\njails:\n  sshd:\n    log_files:\n      - /var/log/auth.log\n")
+	writeConfig(t, dir, RuntimeWebuiFile, "webui:\n  sse_push_interval: 5\n")
+
+	cfg := Default()
+	if err := LoadConfigDirectoryWithOverride(dir, &cfg, true, RuntimeWebuiFile, "webui:\n  sse_push_interval: 7\n"); err != nil {
+		t.Fatalf("带内存覆盖的目录加载失败: %v", err)
+	}
+	if cfg.Webui.SSEPushInterval != 7 {
+		t.Errorf("sse_push_interval = %d，内存覆盖应取代磁盘上的同名文件（期望 7）", cfg.Webui.SSEPushInterval)
 	}
 }

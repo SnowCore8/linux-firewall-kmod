@@ -279,7 +279,7 @@
 | 来源 | `-c` 单文件或 `-C` 目录；路径不存在直接启动失败 | `internal/config/args.go`、`main.go` 的 `loadConfig` |
 | 严格模式 | 未知 key 报错退出；`--no-strict` 才忽略 | `internal/config/parser.go` |
 | 后处理 | `jail.Finalize` 三步；正则编译失败只告警，该 jail 退化为关键字回退，进程不退 | `internal/jail/compile.go` |
-| 运行期回写 | `PUT /config` 只支持单文件模式：目录模式下回 40004（契约要求，不写任何文件）。jail 启停经 `PUT /api/v2/jails/{name}` 回写：单文件模式就地改写 `jails.<name>.enabled`，目录模式写 `_jail_enabled.yaml` | `internal/http/config_api.go`、`internal/http/jails_control.go`、`internal/config/persist.go` |
+| 运行期回写 | 面板两种形态都写回：单文件模式就地改写该文件（`PUT /config` 并回 `webui` 段，jail 启停改 `jails.<name>.enabled`）；目录模式写 `<dir>/_webui.yaml` 与 `<dir>/_jail_enabled.yaml`，预置文件一字不改。两种形态都先按加载器口径复核再落盘，失败回 40004 | `internal/http/config_api.go`、`internal/http/jails_control.go`、`internal/config/persist.go`、`internal/config/loader.go` |
 | 覆盖文件合并 | 目录加载时**最后**合并，只承载运行期状态 | 同上 |
 | 热重载 | SIGHUP 或文件变化：重读 → 比较差异 → 重挂 watch、重编译正则、更新内核白名单；失败保留旧快照 | `internal/runtime/file_reloader.go` |
 | 重载不重置失败窗口 | 只换规则集与参数；否则一次 SIGHUP 就帮攻击者清零已积累的失败计数 | 同上 |

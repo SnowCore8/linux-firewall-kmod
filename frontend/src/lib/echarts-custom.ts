@@ -23,7 +23,7 @@ import {
   TitleComponent,
 } from 'echarts/components'
 
-// Canvas 渲染器（BaseChart 的 opts={{ renderer: 'canvas' }}）
+// Canvas 渲染器（BaseChart 以稳定的 CANVAS_OPTS 传给 ReactECharts）
 import { CanvasRenderer } from 'echarts/renderers'
 
 echarts.use([

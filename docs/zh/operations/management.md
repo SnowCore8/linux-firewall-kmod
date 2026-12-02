@@ -46,9 +46,8 @@ procfs 读写文法的权威定义见 `docs/zh/configuration/procfs.md`
 | `-h, --help` | 打印帮助并成功退出 |
 | `--config=<FILE>` / `--config-dir=<DIR>` | 等号形式同样接受 |
 
-未指定 `-c` / `-C` 时用默认路径 `/etc/firewall-daemon/config.yml`
-（`config.DefaultConfigPath`）。随包安装走的是 `/etc/firewall/` 目录，
-由 systemd 单元显式指定。
+未指定 `-c` / `-C` 时默认加载目录 `/etc/firewall`（`config.DefaultConfigDir`），
+与随包安装路径一致；`-c <文件>` 只用于单文件兼容模式。
 
 前台跑一次可以当配置检查用：
 
@@ -357,9 +356,11 @@ sudo dmesg --level=err,warn | grep firewall
 > 严格模式默认开启：未知键直接报错退出。
 > 需要忽略未知键时加 `--no-strict`。
 
-目录形态加载时，`_` 前缀的文件是守护进程自己维护的运行期覆盖文件
-（Web UI 改的字段写回这里），合并顺序在最后。
-手工编辑时不要动它。
+目录形态加载时，`_` 前缀的文件是守护进程自己维护的运行期覆盖文件，合并顺序在最后：
+`_webui.yaml` 装面板保存的 webui / ddos / capacity 与功能开关，`_jail_enabled.yaml`
+记录 jail 启停。两者都是自动生成物，手工编辑后会被下一次保存覆盖。
+因此配置目录（默认 `/etc/firewall`）必须对服务可写：随包单元的
+`ReadWritePaths` 含它，`ProtectSystem=strict` 下不要把它改回 `ReadOnlyPaths`。
 
 ## 命令速查表
 

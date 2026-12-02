@@ -175,6 +175,15 @@ func ParseConfig(content string, cfg *Config) error {
 	return parseConfigFrom(content, cfg, false, true)
 }
 
+// ParseConfigWithStrict 与 ParseConfig 相同，但 strict 由调用方给。
+//
+// 目录模式下面板写回的覆盖文件也要按守护进程实际的严格度复核：
+// `--no-strict` 部署下用 ParseConfig（写死 strict）会把一份重载本来能接受
+// 的覆盖文件判成非法，面板因此无法保存。
+func ParseConfigWithStrict(content string, cfg *Config, strict bool) error {
+	return parseConfigFrom(content, cfg, false, strict)
+}
+
 // parseConfigFrom 是文件与目录两条加载路径的共同实现。
 //
 // runtimeOverride 声明内容来自守护进程自动管理的运行期覆盖文件：这类文件只携带运行期

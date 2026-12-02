@@ -69,12 +69,18 @@ procfs 不提供受保护端口的写入口，集合只由守护进程经 netlin
 因为要加载模块、写 procfs。单元同时带这些沙箱项：
 
 `NoNewPrivileges`、`ProtectSystem=strict`、
-`ReadWritePaths=/var/lib/firewall /var/log`、`ReadOnlyPaths=/etc/firewall`、
+`ReadWritePaths=/var/lib/firewall /var/log/firewall.log /etc/firewall`、
 `PrivateTmp`、`ProtectHome`、`ProtectKernelTunables`、
 `ProtectControlGroups`、`RestrictNamespaces`、`RestrictRealtime`、
 `RestrictSUIDSGID`、`MemoryDenyWriteExecute`、`LockPersonality`、
 `SystemCallFilter=@system-service`、`SystemCallArchitectures=native`、
 `LimitNOFILE=65536`、`LimitNPROC=10`。
+
+配置目录在可写范围内：面板保存与 jail 启停要写 `<dir>/_webui.yaml` 与
+`<dir>/_jail_enabled.yaml`（`_` 前缀的运行期覆盖文件，加载时最后合并）。
+只读挂载会让这两条写路径稳定 EROFS，面板只能显示失败。
+威胁面因此多一项：拿到守护进程执行权就能改写这两份覆盖文件；能改的仍只是
+webui / ddos / capacity 与 jail 启停，不包含凭据与日志路径。
 
 注意 `ProtectKernelModules` 在单元里是注释掉的：
 模块走 `modules-load.d` 在启动时加载，这条开了会挡自己。

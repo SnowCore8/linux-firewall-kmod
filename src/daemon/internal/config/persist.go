@@ -14,6 +14,25 @@ import (
 // runtimeOverride 模式解析：文件里出现的未定义 jail 会被忽略，只应用 enabled。
 const RuntimeJailStateFile = "_jail_enabled.yaml"
 
+// RuntimeWebuiFile 是目录模式下 Web UI 配置（webui / ddos / capacity 等面板可写段）
+// 的自动管理文件名。
+//
+// 与 RuntimeJailStateFile 同一约定：`_` 前缀排在最后合并，运行期自动写入的值对预置
+// 文件拥有最终发言权。面板只写这一段，不会把 jails、凭据等运维内容复刻一份。
+const RuntimeWebuiFile = "_webui.yaml"
+
+// WriteRuntimeOverrideFile 把一个运行期覆盖文件写入配置目录（目录模式）。
+//
+// 走同目录临时文件 + rename：写盘期间进程被杀或磁盘写满时，读侧要么看到旧文件、
+// 要么看到完整的新文件，不会留下半份 YAML 把下一次重载搞挂。权限固定 0600——
+// 这类文件由守护进程独占维护，没有运维手工维护的需要。
+func WriteRuntimeOverrideFile(dir, name string, data []byte) error {
+	if err := ValidateAndNormalizePath(dir); err != nil {
+		return err
+	}
+	return writeFileAtomic(filepath.Join(dir, name), data, 0o600)
+}
+
 // PersistJailEnabled 把 jail 的启用状态写回配置源。
 //
 // 路径是目录时写 <dir>/_jail_enabled.yaml；是文件时在 jails.<name>.enabled 上

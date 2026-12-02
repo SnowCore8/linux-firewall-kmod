@@ -58,6 +58,21 @@ func ParseConfigFile(path string, cfg *Config, strict bool) error {
 //   - 原子性：任一文件失败时，已加载的条目全部回滚
 //   - 跳过隐藏文件 / 非 YAML：符合 fail2ban 的 `jail.d/` 惯例
 func LoadConfigDirectory(dir string, cfg *Config, strict bool) error {
+	return loadConfigDirectory(dir, cfg, strict, nil)
+}
+
+// LoadConfigDirectoryWithOverride 与 LoadConfigDirectory 相同，但额外合并一份**尚未落盘**的
+// 运行期覆盖文件（overrideName 的文件名 + content 的内容）。
+//
+// 面板写回 `_webui.yaml` 之前必须回答「这份内容落盘后会被加载成什么」，而那一刻内容还在内存
+// 里。目录中已有同名文件时用 content 取代它（同一段只应用一次），没有时排在最后追加——
+// 与写盘后重载看到的文件集合完全一致。
+func LoadConfigDirectoryWithOverride(dir string, cfg *Config, strict bool, overrideName, content string) error {
+	return loadConfigDirectory(dir, cfg, strict, map[string]string{overrideName: content})
+}
+
+// loadConfigDirectory 是目录加载的唯一实现；override 以文件名为键给出内存版本的替代内容。
+func loadConfigDirectory(dir string, cfg *Config, strict bool, override map[string]string) error {
 	if err := ValidateAndNormalizePath(dir); err != nil {
 		return err
 	}
@@ -76,6 +91,7 @@ func LoadConfigDirectory(dir string, cfg *Config, strict bool) error {
 	}
 
 	var files []string
+	onDisk := make(map[string]bool, len(entries))
 	for _, entry := range entries {
 		name := entry.Name()
 		if strings.HasPrefix(name, ".") {
@@ -90,14 +106,21 @@ func LoadConfigDirectory(dir string, cfg *Config, strict bool) error {
 		if err != nil || !fi.Mode().IsRegular() {
 			continue
 		}
-		files = append(files, path)
+		files = append(files, name)
+		onDisk[name] = true
+	}
+
+	// 内存覆盖文件：目录里还没有它时也要参与合并——面板第一次写 `_webui.yaml` 正属于这种。
+	for name := range override {
+		if !onDisk[name] {
+			files = append(files, name)
+		}
 	}
 
 	// 先按文件名（字母序契约），再把运行期覆盖文件排到最后：纯字节序下
 	// `_`（0x5F）排在小写字母之前，会让自动写回的运行期状态反过来被预置定义覆盖。
 	sort.SliceStable(files, func(i, j int) bool {
-		ni := filepath.Base(files[i])
-		nj := filepath.Base(files[j])
+		ni, nj := files[i], files[j]
 		oi := strings.HasPrefix(ni, string(RuntimeOverridePrefix))
 		oj := strings.HasPrefix(nj, string(RuntimeOverridePrefix))
 		if oi != oj {
@@ -114,7 +137,16 @@ func LoadConfigDirectory(dir string, cfg *Config, strict bool) error {
 	saved := *cfg
 	cfg.StrictMode = strict
 
-	for _, file := range files {
+	for _, name := range files {
+		if content, ok := override[name]; ok {
+			runtimeOverride := strings.HasPrefix(name, string(RuntimeOverridePrefix))
+			if err := parseConfigFrom(content, cfg, runtimeOverride, strict); err != nil {
+				*cfg = saved
+				return fmt.Errorf("解析配置目录中的文件失败 %s: %w", filepath.Join(dir, name), err)
+			}
+			continue
+		}
+		file := filepath.Join(dir, name)
 		if err := ParseConfigFile(file, cfg, strict); err != nil {
 			*cfg = saved
 			return fmt.Errorf("解析配置目录中的文件失败 %s: %w", file, err)

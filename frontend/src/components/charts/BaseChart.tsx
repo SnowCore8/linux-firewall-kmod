@@ -28,6 +28,9 @@ export interface ChartBase {
   isDark: boolean
 }
 
+/** canvas 渲染器选项：模块级常量，身份稳定；每次渲染新建字面量会让图表重建。 */
+const CANVAS_OPTS = { renderer: 'canvas' as const }
+
 /** 供各页构造 option 时取用的主题化基色（轴线/文字/调色板）。 */
 export function useChartBase(): ChartBase {
   const { mode } = useTheme()
@@ -380,11 +383,10 @@ export function BaseChart({
         <ReactECharts
           option={option}
           theme={theme}
-          notMerge
           lazyUpdate
-          showLoading={loading}
+          showLoading={isLoading}
           autoResize
-          opts={{ renderer: 'canvas' }}
+          opts={CANVAS_OPTS}
           onEvents={onEvents}
           style={{ height: typeof height === 'number' ? `${height}px` : height, width: '100%' }}
         />

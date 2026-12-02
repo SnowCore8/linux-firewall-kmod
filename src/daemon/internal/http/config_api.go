@@ -140,11 +140,17 @@ func (h *APIHandlers) snapshotConfig(cfg *config.Config) *config.Config {
 	return &cfgCopy
 }
 
-// persistWebui 把新的 webui 段并回配置文件、按加载口径复核并下发内核，返回是否成功。
+// persistWebui 把新的 webui 段写回配置源、按加载口径复核并下发内核，返回是否成功。
 //
 // 失败时自行写出响应（40004 取值/落盘、50003 内核通道）并回 false；调用方据此停止。
-// 复核用的是**重载器会加载出来的那一份**（loadConfigContent 从 Default() 起步解析整份合并
-// 内容），因此校验通过就意味着写下去的文件下一次重载能起来。
+//
+// 配置源有两种形态，写回方式不同但语义一致——「写下去的就是下一次重载会加载的」：
+//   - 单文件：把 webui 段并回该文件，其余段落原样保留；
+//   - 目录：写 <dir>/_webui.yaml，即 `_` 前缀的运行期覆盖文件（加载时最后合并）。
+//     运维的预置文件一个字节都不动，面板只维护自己那份覆盖文件。
+//
+// 两种形态都先复核再落盘：复核用的是**重载器会加载出来的那一份**（目录形态下把待写入
+// 的覆盖内容按最后合并的顺序代入），因此校验通过就意味着写下去的文件下一次重载能起来。
 //
 // 内存对齐的时点：**文件写成功之后、下发内核之前**就把 cfg.Webui 置成新值。这样内核下发
 // 失败（回 50003，属「文件对了、通道没通」）时内存已跟文件一致，GET /config 不会在下次热重载
@@ -160,10 +166,13 @@ func (h *APIHandlers) persistWebui(w http.ResponseWriter, cfg *config.Config, re
 	h.configFileMu.Lock()
 	defer h.configFileMu.Unlock()
 
-	// 目录模式检查必须在锁内：检查与加锁之间配置路径可能被热重载改变，
+	// 部署形态检查必须在锁内：检查与加锁之间配置路径可能被热重载改变，
 	// 锁外检查会导致误判或写入错误路径。
-	if info, err := os.Stat(path); err == nil && info.IsDir() {
-		WriteCode(w, httpcontract.Code40004, "更新配置失败：目录模式不支持通过面板保存配置，请编辑配置文件后重载")
+	info, statErr := os.Stat(path)
+	if statErr != nil {
+		// 配置源在加载后被删掉：契约没有为「路径消失」编更具体的码，归 40004。
+		h.server.logger.Error("读取配置路径失败", "path", path, "error", statErr)
+		WriteCode(w, httpcontract.Code40004, "更新配置失败：读取配置路径失败")
 		return false
 	}
 
@@ -177,37 +186,20 @@ func (h *APIHandlers) persistWebui(w http.ResponseWriter, cfg *config.Config, re
 		return false
 	}
 
-	content, err := os.ReadFile(path)
-	if err != nil {
-		h.server.logger.Error("读取配置文件失败", "path", path, "error", err)
-		WriteCode(w, httpcontract.Code40004, "更新配置失败：读取配置文件失败")
+	var (
+		probe  config.Config
+		ok     bool
+		target string
+	)
+	if info.IsDir() {
+		probe, target, ok = h.writeWebuiOverride(w, path, cfgCopy.StrictMode, updated, req, cfgCopy.Jails)
+	} else {
+		probe, target, ok = h.writeWebuiSection(w, path, cfgCopy.StrictMode, updated, req)
+	}
+	if !ok {
+		// 具体失败响应已由写入函数报出（40004）；文件与内存都没被改。
 		return false
 	}
-
-	merged, err := patchWebuiYAML(string(content), updated, req)
-	if err != nil {
-		h.server.logger.Error("合并 webui 段失败", "path", path, "error", err)
-		WriteCode(w, httpcontract.Code40004, "更新配置失败：合并配置段失败")
-		return false
-	}
-
-	newCfg, warnings, err := loadConfigContent(merged)
-	if err != nil {
-		h.server.logger.Warn("配置内容未通过加载校验，拒绝写入", "error", err)
-		WriteCode(w, httpcontract.Code40004, "更新配置失败：配置内容校验未通过，配置文件保持原样")
-		return false
-	}
-	// 正则编译告警不拒绝写入（与启动/重载同口径），只逐条记下来。
-	for _, warning := range warnings {
-		h.server.logger.Warn("配置正则未能编译，该 jail 退化为其关键字回退", "detail", warning)
-	}
-
-	if err := writeFileAtomic(path, []byte(merged)); err != nil {
-		h.server.logger.Error("写入配置文件失败", "path", path, "error", err)
-		WriteCode(w, httpcontract.Code40004, "更新配置失败：写入配置文件失败")
-		return false
-	}
-	h.server.logger.Info("配置文件 webui 段已通过 API 更新", "path", path)
 
 	// 文件已落新值，内存立即对齐（见函数注释）：此后内核下发成败都不再改变 GET /config 的答案。
 	// 写的是共享实例上的一段，必须在写锁内；内核 netlink 下发在锁外，不让它挡住读方。
@@ -221,12 +213,12 @@ func (h *APIHandlers) persistWebui(w http.ResponseWriter, cfg *config.Config, re
 	config.UnlockConfig()
 
 	if h.kernelConfig != nil {
-		change := newCfg.KernelConfigChange()
+		change := probe.KernelConfigChange()
 		rejected, err := h.kernelConfig.ApplyConfig(&change)
 		if err != nil {
 			// 文件已经写对，是通道的问题：回 50003 而不是 40004，别让运维去改一份其实没错的
 			// 配置。重载器随后还会重试，这里不把它算成已生效。
-			h.server.logger.Error("配置已落盘但下发内核失败", "path", path, "error", err)
+			h.server.logger.Error("配置已落盘但下发内核失败", "path", target, "error", err)
 			WriteCode(w, httpcontract.Code50003,
 				"配置已写入，但下发内核失败：内核保持原有取值，重载时会再次尝试")
 			return false
@@ -237,6 +229,80 @@ func (h *APIHandlers) persistWebui(w http.ResponseWriter, cfg *config.Config, re
 		}
 	}
 	return true
+}
+
+// writeWebuiSection 是单文件形态的写回：把 webui 段并回该文件、复核、原子落盘。
+//
+// 返回的 probe 是「这份内容被加载器解出来的配置」，用于投影 SET_CONFIG——它必须与重载器
+// 最终拿到的那一份同值，不能用活配置顶替（活配置还带着文件里没有的运行期状态）。
+func (h *APIHandlers) writeWebuiSection(w http.ResponseWriter, path string, strict bool,
+	updated config.WebuiConfig, req *UpdateConfigRequest) (config.Config, string, bool) {
+	content, err := os.ReadFile(path)
+	if err != nil {
+		h.server.logger.Error("读取配置文件失败", "path", path, "error", err)
+		WriteCode(w, httpcontract.Code40004, "更新配置失败：读取配置文件失败")
+		return config.Config{}, "", false
+	}
+
+	merged, err := patchWebuiYAML(string(content), updated, req)
+	if err != nil {
+		h.server.logger.Error("合并 webui 段失败", "path", path, "error", err)
+		WriteCode(w, httpcontract.Code40004, "更新配置失败：合并配置段失败")
+		return config.Config{}, "", false
+	}
+
+	probe, warnings, err := loadConfigContent(merged, strict)
+	if err != nil {
+		h.server.logger.Warn("配置内容未通过加载校验，拒绝写入", "error", err)
+		WriteCode(w, httpcontract.Code40004, "更新配置失败：配置内容校验未通过，配置文件保持原样")
+		return config.Config{}, "", false
+	}
+	// 正则编译告警不拒绝写入（与启动/重载同口径），只逐条记下来。
+	for _, warning := range warnings {
+		h.server.logger.Warn("配置正则未能编译，该 jail 退化为其关键字回退", "detail", warning)
+	}
+
+	if err := writeFileAtomic(path, []byte(merged)); err != nil {
+		h.server.logger.Error("写入配置文件失败", "path", path, "error", err)
+		WriteCode(w, httpcontract.Code40004, "更新配置失败：写入配置文件失败")
+		return config.Config{}, "", false
+	}
+	h.server.logger.Info("配置文件 webui 段已通过 API 更新", "path", path)
+	return probe, path, true
+}
+
+// writeWebuiOverride 是目录形态的写回：生成 `_webui.yaml`、按目录加载口径复核、原子落盘。
+//
+// 只写面板负责的段（webui / ddos / capacity / 三个功能开关 / 各 jail 的 cluster），不复制
+// 预置文件里的 jails、凭据与正则：这是运行期覆盖文件，不是配置副本。
+func (h *APIHandlers) writeWebuiOverride(w http.ResponseWriter, dir string, strict bool,
+	updated config.WebuiConfig, req *UpdateConfigRequest, jails []config.Jail) (config.Config, string, bool) {
+	override, err := buildWebuiOverride(updated, req, jails)
+	if err != nil {
+		h.server.logger.Error("生成 webui 覆盖配置失败", "dir", dir, "error", err)
+		WriteCode(w, httpcontract.Code40004, "更新配置失败：生成 webui 覆盖配置失败")
+		return config.Config{}, "", false
+	}
+
+	probe, warnings, err := loadConfigDirectoryContent(dir, strict, string(override))
+	if err != nil {
+		h.server.logger.Warn("配置内容未通过目录加载校验，拒绝写入", "dir", dir, "error", err)
+		WriteCode(w, httpcontract.Code40004, "更新配置失败：配置内容校验未通过，配置文件保持原样")
+		return config.Config{}, "", false
+	}
+	for _, warning := range warnings {
+		h.server.logger.Warn("配置正则未能编译，该 jail 退化为其关键字回退", "detail", warning)
+	}
+
+	name := config.RuntimeWebuiFile
+	if err := config.WriteRuntimeOverrideFile(dir, name, override); err != nil {
+		h.server.logger.Error("写入运行期覆盖配置失败", "dir", dir, "name", name, "error", err)
+		WriteCode(w, httpcontract.Code40004, "更新配置失败：写入配置文件失败")
+		return config.Config{}, "", false
+	}
+	target := filepath.Join(dir, name)
+	h.server.logger.Info("配置目录的 webui 段已通过 API 更新", "path", target)
+	return probe, target, true
 }
 
 // writeFileAtomic 用「同目录临时文件 + rename」替换配置文件。
@@ -481,6 +547,20 @@ func patchWebuiYAML(content string, w config.WebuiConfig, req *UpdateConfigReque
 	if doc == nil {
 		doc = map[string]any{}
 	}
+	patchWebuiDoc(doc, w, req)
+	out, err := yaml.Marshal(doc)
+	if err != nil {
+		return "", err
+	}
+	return string(out), nil
+}
+
+// patchWebuiDoc 在已解出的文档上覆盖面板负责的段：webui 整段替换，ddos / capacity 里与
+// webui 重叠的键同步，功能开关写进各自的段，集群开关写进每个 jail 的 cluster 段。
+//
+// 单文件模式（patchWebuiYAML）与目录模式的运行期覆盖文件（buildWebuiOverride）共用这一段，
+// 避免两处各维护一份键名表而漂移。
+func patchWebuiDoc(doc map[string]any, w config.WebuiConfig, req *UpdateConfigRequest) {
 	doc["webui"] = map[string]any{
 		"sse_push_interval":     w.SSEPushInterval,
 		"rate_warning_pps":      w.RateWarningPPS,
@@ -576,11 +656,29 @@ func patchWebuiYAML(content string, w config.WebuiConfig, req *UpdateConfigReque
 		}
 	}
 
-	out, err := yaml.Marshal(doc)
-	if err != nil {
-		return "", err
+}
+
+// buildWebuiOverride 生成目录模式下的 `_webui.yaml` 内容。
+//
+// 只携带面板负责的段：webui（19 个键）、ddos 与 webui 重叠的键、capacity 四键、三个功能
+// 开关各自的段，以及提交了集群开关时每个现存 jail 的 cluster 段。段集合与单文件模式共用
+// patchWebuiDoc，避免两处各维护一份键名表而漂移。
+//
+// jails 段只按当前配置里存在的 jail 名写 cluster：运行期覆盖文件引用的未定义 jail 会被
+// 忽略，运维新增的 jail 由预置文件负责。
+func buildWebuiOverride(w config.WebuiConfig, req *UpdateConfigRequest, jails []config.Jail) ([]byte, error) {
+	doc := map[string]any{}
+	if req.ClusterEnabled != nil || req.ClusterAuditOnly != nil {
+		defs := make(map[string]any, len(jails))
+		for i := range jails {
+			defs[jails[i].Name] = map[string]any{}
+		}
+		if len(defs) > 0 {
+			doc["jails"] = defs
+		}
 	}
-	return string(out), nil
+	patchWebuiDoc(doc, w, req)
+	return yaml.Marshal(doc)
 }
 
 // loadConfigContent 按守护进程真正加载配置的口径校验一份 YAML 内容，返回它落成的配置
@@ -591,9 +689,27 @@ func patchWebuiYAML(content string, w config.WebuiConfig, req *UpdateConfigReque
 // 重载器从 Default() 起步，而 PUT 写下去的是「文件其余段落 + 新 webui 段」的合并结果，所以
 // 「这份内容会被加载成什么」的答案只能这么算。返回的配置用来投影 SET_CONFIG，故它必须与
 // 重载器最终拿到的那一份同值。
-func loadConfigContent(content string) (cfg config.Config, warnings []string, err error) {
+//
+// strict 取当前配置的严格度（cfg.StrictMode）而不是写死 true：`--no-strict` 部署下，一份重载
+// 本来能接受的 webui 段不该被面板判成非法。
+func loadConfigContent(content string, strict bool) (cfg config.Config, warnings []string, err error) {
 	probe := config.Default()
-	if err := config.ParseConfig(content, &probe); err != nil {
+	if err := config.ParseConfigWithStrict(content, &probe, strict); err != nil {
+		return config.Config{}, nil, err
+	}
+	warnings, err = jail.Finalize(&probe)
+	if err != nil {
+		return config.Config{}, nil, err
+	}
+	return probe, warnings, nil
+}
+
+// loadConfigDirectoryContent 是目录模式的同一条流水线：整目录加载，并把尚未落盘的
+// `_webui.yaml` 内容按「运行期覆盖最后合并」的顺序代入，因此校验通过就意味着落盘后重载能起来。
+func loadConfigDirectoryContent(dir string, strict bool, override string) (cfg config.Config, warnings []string, err error) {
+	probe := config.Default()
+	err = config.LoadConfigDirectoryWithOverride(dir, &probe, strict, config.RuntimeWebuiFile, override)
+	if err != nil {
 		return config.Config{}, nil, err
 	}
 	warnings, err = jail.Finalize(&probe)

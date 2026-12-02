@@ -5,8 +5,9 @@ import (
 	"strings"
 )
 
-// DefaultConfigPath 是未指定 `-c` / `-C` 时使用的默认单文件配置路径。
-const DefaultConfigPath = "/etc/firewall-daemon/config.yml"
+// DefaultConfigDir 是未指定 `-c` / `-C` 时默认加载的配置目录：配置以目录为主，
+// 与随包安装路径一致；单文件模式仍需用 `-c <FILE>` 显式指定。
+const DefaultConfigDir = "/etc/firewall"
 
 // Version 在构建期由链接器注入（-ldflags -X）。默认 dev 仅用于本地运行。
 var Version = "dev"
@@ -28,15 +29,15 @@ USAGE:
     firewall-daemon [OPTIONS]
 
 OPTIONS:
-    -c, --config <FILE>     配置文件路径 (默认: %s)
-    -C, --config-dir <DIR>  配置目录路径 (加载目录下所有 .yaml 文件)
+    -c, --config <FILE>     单文件配置路径（兼容模式；缺省加载下面的目录）
+    -C, --config-dir <DIR>  配置目录路径 (默认: %s)，加载目录下所有 .yml/.yaml
     -d, --daemon            以守护进程模式运行 (后台化 + PID 文件 /run/firewall-daemon.pid)
         --no-strict         宽松模式: 忽略未知配置 key (默认: 严格模式)
         --rollback          回滚到上一个配置版本 (需守护进程运行中)
     -h, --help              显示帮助信息
 
 EXAMPLES:
-    firewall-daemon -c /etc/firewall-daemon/config.yml
+    firewall-daemon -c config/default.yaml
     firewall-daemon -C /etc/firewall -d
     firewall-daemon --config-dir /etc/firewall --daemon
     firewall-daemon --rollback
@@ -46,8 +47,9 @@ CONFIGURATION:
     jails 的每个键就是 jail 名, 该 jail 至少需要 'log_files' 字段;
     其余字段省略时取 defaults。
 
-    目录模式下, 加载目录下所有 .yml/.yaml 文件 (按名字母序合并)。
-    后加载的文件可覆盖先加载的配置。
+    默认加载目录 %s（与随包安装一致）, 目录下所有 .yml/.yaml 按名字母序合并。
+    后加载的文件可覆盖先加载的配置; '_' 前缀的运行期覆盖文件最后合并。
+    单文件模式仍可通过 '-c <FILE>' 显式使用。
 
 EXIT CODES:
     0   正常退出 (含 --help / --rollback 成功)
@@ -56,7 +58,7 @@ EXIT CODES:
 
 VERSION:
     %s
-`, DefaultConfigPath, Version)
+`, DefaultConfigDir, DefaultConfigDir, Version)
 }
 
 // ParseConfigArgs 解析命令行参数。
@@ -67,7 +69,7 @@ VERSION:
 // 未知参数或缺失取值返回错误。
 func ParseConfigArgs(args []string) (*ConfigArgs, error) {
 	out := &ConfigArgs{
-		ConfigPath: DefaultConfigPath,
+		ConfigPath: DefaultConfigDir,
 		Strict:     true,
 	}
 

@@ -1207,7 +1207,7 @@
       },
       "put": {
         "operationId": "UpdateConfig",
-        "summary": "请求体 UpdateConfigRequest；目录模式（配置由目录下多份 YAML 合并，daemon 的 config_file 为空）不支持通过面板保存：此时回 40004，文案指明请编辑配置文件后重载，且不会写任何文件",
+        "summary": "请求体 UpdateConfigRequest；单文件模式就地改写该文件，目录模式写 <dir>/_webui.yaml（运行期覆盖文件，加载时最后合并，预置文件不改动）。两种形态都先按加载器口径复核再落盘：取值非法或写入失败回 40004",
         "tags": [
           "v2"
         ],
@@ -1218,7 +1218,7 @@
         ],
         "responses": {
           "200": {
-            "description": "请求体 UpdateConfigRequest；目录模式（配置由目录下多份 YAML 合并，daemon 的 config_file 为空）不支持通过面板保存：此时回 40004，文案指明请编辑配置文件后重载，且不会写任何文件",
+            "description": "请求体 UpdateConfigRequest；单文件模式就地改写该文件，目录模式写 <dir>/_webui.yaml（运行期覆盖文件，加载时最后合并，预置文件不改动）。两种形态都先按加载器口径复核再落盘：取值非法或写入失败回 40004，且不会写任何文件",
             "content": {
               "application/json": {
                 "schema": {

@@ -248,8 +248,8 @@ sudo ./build/daemon/firewall-daemon -c config/default.yaml
 
 | 参数 | 作用 |
 |------|------|
-| `-c`、`--config <文件>` | 单文件配置，缺省路径 `/etc/firewall-daemon/config.yml` |
-| `-C`、`--config-dir <目录>` | 目录配置，按名字母序合并 |
+| `-c`、`--config <文件>` | 单文件配置（兼容模式，需显式指定） |
+| `-C`、`--config-dir <目录>` | 目录配置，按名字母序合并（缺省 `/etc/firewall`） |
 | `-d`、`--daemon` | 后台运行并写 PID 文件 |
 | `--no-strict` | 忽略未知配置键（默认严格，未知键直接报错） |
 | `--rollback` | 回滚到上一个配置版本，要求守护进程在跑 |
