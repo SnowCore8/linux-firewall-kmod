@@ -62,11 +62,6 @@
 #include "fw_state.h"
 #include "fw_netlink.h"
 
-/* 分页取数时的单页行数：限制单次 kmalloc 大小，避免读侧大块分配 */
-#define FW_PROCFS_BAN_PAGE 32
-#define FW_PROCFS_WL_PAGE 64
-#define FW_PROCFS_RATE_PAGE 64
-
 /* 受控输入上限：bans 的命令最长 "<ip> <seconds>"，whitelist 最长 "remove <subnet>" */
 #define FW_PROCFS_BANS_INPUT 256
 #define FW_PROCFS_WHITELIST_INPUT (FW_INET6_STR_LEN + 16)
@@ -254,57 +249,54 @@ static int bans_show(struct seq_file *m, void *v) {
   u64 now_unix = ktime_get_real_seconds();
   char ip_str[FW_INET6_STR_LEN];
   int count = 0, permanent = 0, temporary = 0;
-  u32 offset = 0;
+  u32 total, got, i;
 
-  rows = kmalloc_array(FW_PROCFS_BAN_PAGE, sizeof(*rows), GFP_KERNEL);
-  if (!rows)
+  /*
+   * 一趟取全表再打印。fill 以 offset 跳过前 offset 条，分页采集对可变哈希表是
+   * O(n²)，页与页之间的增删还会让条目漏读或重读；只在读侧用一次临时行数组。
+   */
+  total = fw_ban_count();
+  rows = total ? kvcalloc(total, sizeof(*rows), GFP_KERNEL) : NULL;
+  if (total && !rows)
     return -ENOMEM;
 
   seq_printf(m, "Banned IP List:\n");
   seq_printf(m, "-------------------\n");
 
-  for (;;) {
-    u32 got = fw_ban_fill_entries(offset, FW_PROCFS_BAN_PAGE, rows);
-    u32 i;
+  got = total ? fw_ban_fill_entries(0, total, rows) : 0;
+  for (i = 0; i < got; i++) {
+    struct fw_ban_row *r = &rows[i];
+    char entry[FW_INET6_STR_LEN + 5]; /* "<ip>" 或 "<ip>/<prefix_len>" */
 
-    for (i = 0; i < got; i++) {
-      struct fw_ban_row *r = &rows[i];
-      char entry[FW_INET6_STR_LEN + 5]; /* "<ip>" 或 "<ip>/<prefix_len>" */
+    fw_addr_to_str(r->af, &r->addr, ip_str, sizeof(ip_str));
+    /*
+     * 精确单机条目按旧样只打地址（既有解析与文档都按这个形状写）；网段条目必须
+     * 带 "/前缀"，否则 /24 与其内某台主机的单机条目在列表里看不出区别（daemon
+     * 的集群封禁就落在这一层）。bans 的 read_format 是 unstable，允许重排版。
+     */
+    if (r->prefix_len == fw_max_prefix_len(r->af))
+      snprintf(entry, sizeof(entry), "%s", ip_str);
+    else
+      snprintf(entry, sizeof(entry), "%s/%u", ip_str, r->prefix_len);
 
-      fw_addr_to_str(r->af, &r->addr, ip_str, sizeof(ip_str));
-      /*
-       * 精确单机条目按旧样只打地址（既有解析与文档都按这个形状写）；网段条目必须
-       * 带 "/前缀"，否则 /24 与其内某台主机的单机条目在列表里看不出区别（daemon
-       * 的集群封禁就落在这一层）。bans 的 read_format 是 unstable，允许重排版。
-       */
-      if (r->prefix_len == fw_max_prefix_len(r->af))
-        snprintf(entry, sizeof(entry), "%s", ip_str);
-      else
-        snprintf(entry, sizeof(entry), "%s/%u", ip_str, r->prefix_len);
+    if (r->is_permanent) {
+      seq_printf(m, "%-40s (permanent)\n", entry);
+      permanent++;
+      count++;
+    } else {
+      u64 expiry = r->banned_at + r->duration_secs;
 
-      if (r->is_permanent) {
-        seq_printf(m, "%-40s (permanent)\n", entry);
-        permanent++;
-        count++;
-      } else {
-        u64 expiry = r->banned_at + r->duration_secs;
-
-        /* 已过期待摘链的条目不再显示（与旧实现一致） */
-        if (now_unix >= expiry)
-          continue;
-        seq_printf(m, "%-40s (expires in %lu seconds)\n", entry,
-                   (unsigned long)(expiry - now_unix));
-        temporary++;
-        count++;
-      }
+      /* 已过期待摘链的条目不再显示（与旧实现一致） */
+      if (now_unix >= expiry)
+        continue;
+      seq_printf(m, "%-40s (expires in %lu seconds)\n", entry,
+                 (unsigned long)(expiry - now_unix));
+      temporary++;
+      count++;
     }
-
-    offset += got;
-    if (got < FW_PROCFS_BAN_PAGE)
-      break;
   }
 
-  kfree(rows);
+  kvfree(rows);
 
   seq_printf(m, "-------------------\n");
   seq_printf(m, "Total: %d active bans (%d permanent, %d temporary)\n", count,
@@ -473,33 +465,28 @@ static ssize_t whitelist_write(struct file *file, const char __user *buf,
 static int whitelist_show(struct seq_file *m, void *v) {
   struct fw_wl_row *rows;
   char ip_str[FW_INET6_STR_LEN];
-  u32 offset = 0;
+  u32 total, got, i;
 
-  rows = kmalloc_array(FW_PROCFS_WL_PAGE, sizeof(*rows), GFP_KERNEL);
-  if (!rows)
+  /* 同 bans：一趟取全表，分页采集是 O(n²) 且会漏项 */
+  total = fw_wl_count();
+  rows = total ? kvcalloc(total, sizeof(*rows), GFP_KERNEL) : NULL;
+  if (total && !rows)
     return -ENOMEM;
 
   seq_printf(m, "Whitelisted IPs (protected from banning):\n");
   seq_printf(m, "--------------------------------------\n");
 
-  for (;;) {
-    u32 got = fw_wl_fill_entries(offset, FW_PROCFS_WL_PAGE, rows);
-    u32 i;
-
-    for (i = 0; i < got; i++) {
-      fw_addr_to_str(rows[i].af, &rows[i].addr, ip_str, sizeof(ip_str));
-      seq_printf(m, "%s/%d  on %s\n", ip_str, rows[i].prefix_len, rows[i].device_name);
-    }
-
-    offset += got;
-    if (got < FW_PROCFS_WL_PAGE)
-      break;
+  got = total ? fw_wl_fill_entries(0, total, rows) : 0;
+  for (i = 0; i < got; i++) {
+    fw_addr_to_str(rows[i].af, &rows[i].addr, ip_str, sizeof(ip_str));
+    seq_printf(m, "%s/%d  on %s\n", ip_str, rows[i].prefix_len, rows[i].device_name);
   }
 
-  kfree(rows);
+  kvfree(rows);
 
   seq_printf(m, "--------------------------------------\n");
-  seq_printf(m, "Total: %d entries\n", (int)fw_wl_count());
+  /* 用本趟实际打印的行数：另取一次计数会与上面的列表不一致 */
+  seq_printf(m, "Total: %d entries\n", (int)got);
   return 0;
 }
 
@@ -636,10 +623,12 @@ static const struct proc_ops stats_fops = {
 static int rates_show(struct seq_file *m, void *v) {
   struct fw_rate_row *rows;
   char ip_str[FW_INET6_STR_LEN];
-  u32 offset = 0, count = 0;
+  u32 total, got = 0, i;
 
-  rows = kmalloc_array(FW_PROCFS_RATE_PAGE, sizeof(*rows), GFP_KERNEL);
-  if (!rows)
+  /* 同 bans：一趟取全表，分页采集是 O(n²) 且会漏项 */
+  total = fw_rate_count();
+  rows = total ? kvcalloc(total, sizeof(*rows), GFP_KERNEL) : NULL;
+  if (total && !rows)
     return -ENOMEM;
 
   seq_printf(m, "IP Rate Statistics (DDoS Detection):\n");
@@ -662,27 +651,18 @@ static int rates_show(struct seq_file *m, void *v) {
   seq_printf(m, "------------------------------------\n");
   seq_printf(m, "%-40s %12s %12s %8s\n", "IP Address", "Packets", "Bytes", "Window(s)");
 
-  for (;;) {
-    u32 got = fw_rate_fill_entries(offset, FW_PROCFS_RATE_PAGE, rows);
-    u32 i;
-
-    for (i = 0; i < got; i++) {
-      fw_addr_to_str(rows[i].af, &rows[i].addr, ip_str, sizeof(ip_str));
-      seq_printf(m, "%-40s %12llu %12llu %6us\n", ip_str,
-                 (unsigned long long)rows[i].packets,
-                 (unsigned long long)rows[i].bytes, fw_info.rate_window_seconds);
-    }
-
-    offset += got;
-    count += got;
-    if (got < FW_PROCFS_RATE_PAGE)
-      break;
+  got = total ? fw_rate_fill_entries(0, total, rows) : 0;
+  for (i = 0; i < got; i++) {
+    fw_addr_to_str(rows[i].af, &rows[i].addr, ip_str, sizeof(ip_str));
+    seq_printf(m, "%-40s %12llu %12llu %6us\n", ip_str,
+               (unsigned long long)rows[i].packets,
+               (unsigned long long)rows[i].bytes, fw_info.rate_window_seconds);
   }
 
-  kfree(rows);
+  kvfree(rows);
 
   seq_printf(m, "------------------------------------\n");
-  seq_printf(m, "Total: %u active rate entries\n", count);
+  seq_printf(m, "Total: %u active rate entries\n", got);
   return 0;
 }
 

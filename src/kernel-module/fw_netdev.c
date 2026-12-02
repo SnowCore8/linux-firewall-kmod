@@ -38,10 +38,6 @@
 #define FW_NETDEV_LOCAL_MIN 16
 #define FW_NETDEV_LOCAL_MAX (1u << 16)
 
-/* 自动白名单对账的分页大小与单轮最大遍数（每遍至少删掉一条；到上限则重排一轮） */
-#define FW_NETDEV_WL_PAGE 128
-#define FW_NETDEV_MAX_PASSES 64
-
 /* 自动条目的标记：设备名非空且既非 manual（用户手工）也非 restored（状态恢复） */
 #define FW_NETDEV_DEV_MANUAL "manual"
 #define FW_NETDEV_DEV_RESTORED "restored"
@@ -239,74 +235,47 @@ static bool fw_netdev_local_has(const struct fw_wl_row *locals, u32 n,
 /*
  * 移除「接口地址已消失」的自动白名单条目。
  *
- * 分页读取整张白名单表；一旦删掉某条就从头重扫——因为 hlist 删除会改变后续
- * 遍历位置，重扫比在原页上做 offset 补偿更不容易出错。每遍至少删除一条，
- * 但条目数可能远超单轮的 FW_NETDEV_MAX_PASSES 上限（接近白名单容量时），
- * 故到达上限且仍有删除时重新排一轮 delayed work，而不是直接收工——否则残留
- * 条目要等下一次 netdev 事件才可能被清掉，没有事件就永久占着白名单与容量。
+ * 一趟取全表再逐条删：fill 返回的是行集拷贝，删表不会影响后续下标，故不需要
+ * 「删一条就从头重扫」——那种做法接近容量上限时会退化成 O(n²)（按 128 行分页
+ * 重走整表，最多 64 遍）。
  *
  * 用 fw_wl_remove_quiet()：不触发「白名单变更 → 解封」联动（接口消失不是用户
  * 撤销信任的行为，不应连带解封）。
  */
 static void fw_netdev_reconcile_whitelist(const struct fw_wl_row *locals, u32 n) {
-  struct fw_wl_row *page;
-  u32 passes = 0;
-  bool removed;
+  struct fw_wl_row *rows;
+  u32 total, got, i;
 
-  page = kmalloc_array(FW_NETDEV_WL_PAGE, sizeof(*page), GFP_KERNEL);
-  if (!page)
+  total = fw_wl_count();
+  if (!total)
+    return;
+
+  rows = kvcalloc(total, sizeof(*rows), GFP_KERNEL);
+  if (!rows)
     return; /* 对账失败不影响本机集合已发布 */
 
-  do {
-    u32 offset = 0, got, i;
+  got = fw_wl_fill_entries(0, total, rows);
+  for (i = 0; i < got; i++) {
+    if (!fw_netdev_dev_is_auto(rows[i].device_name))
+      continue;
+    if (fw_netdev_local_has(locals, n, &rows[i]))
+      continue;
 
-    removed = false;
-    for (;;) {
-      got = fw_wl_fill_entries(offset, FW_NETDEV_WL_PAGE, page);
-      if (!got)
-        break;
+    if (fw_wl_remove_quiet(rows[i].af, &rows[i].addr, rows[i].prefix_len))
+      continue; /* 删除失败（已被并发删掉等）：下一次事件再对账 */
 
-      for (i = 0; i < got; i++) {
-        if (!fw_netdev_dev_is_auto(page[i].device_name))
-          continue;
-        if (fw_netdev_local_has(locals, n, &page[i]))
-          continue;
+    /*
+     * 发送保护：持有 netlink 发送读锁，防止与 fw_netlink_exit() 的 socket 释放并发。
+     */
+    fw_nl_send_lock();
+    if (fw_nl_sock_available())
+      fw_nl_send_whitelist_state_change(FW_WHITELIST_ACTION_REMOVE, rows[i].af,
+                                        &rows[i].addr, rows[i].prefix_len,
+                                        rows[i].device_name);
+    fw_nl_send_unlock();
+  }
 
-        if (!fw_wl_remove_quiet(page[i].af, &page[i].addr, page[i].prefix_len)) {
-          /*
-           * 发送保护：持有 netlink 发送读锁，防止与 fw_netlink_exit() 的 socket 释放并发。
-           */
-          fw_nl_send_lock();
-          if (fw_nl_sock_available())
-            fw_nl_send_whitelist_state_change(
-              FW_WHITELIST_ACTION_REMOVE, page[i].af, &page[i].addr,
-              page[i].prefix_len, page[i].device_name);
-          fw_nl_send_unlock();
-          removed = true;
-          break;
-        }
-      }
-      if (removed)
-        break;
-      if (got < FW_NETDEV_WL_PAGE)
-        break;
-      offset += got;
-    }
-  } while (removed && ++passes < FW_NETDEV_MAX_PASSES);
-
-  /*
-   * 到单轮上限时 removed 仍为真：还剩条目未清，重排一次对账（走既有防抖
-   * delayed work，不忙等）。这里用 queue_delayed_work 而不是 mod_delayed_work：
-   * 调用点就在工作项自身内部，运行中 PENDING 已清零，queue 对工作项自己续排
-   * 是既有语义；若期间 netdev 事件已排好下一轮，queue 返回 false，正好不叠加。
-   * shutting_down 与 work 是否初始化过都要先查，卸载路径的
-   * cancel_delayed_work_sync() 会取消这次重排，故不会无限循环。
-   */
-  if (removed && fw_netdev_work_ready && !fw_is_shutting_down())
-    queue_delayed_work(
-      system_wq, &fw_info.sync_work, msecs_to_jiffies(FW_NETDEV_SYNC_DELAY_MS));
-
-  kfree(page);
+  kvfree(rows);
 }
 
 /* ============================================================================

@@ -66,9 +66,6 @@
 #define FW_STATE_MAX_BAN fw_info.max_ban_entries
 #define FW_STATE_MAX_WL fw_info.max_wl_entries
 
-/* 分页收集时每页行数 */
-#define FW_STATE_PAGE 64
-
 /* 成功恢复只做一次：模块生命周期内的守卫。失败路径会放位，故失败仍可重试；
  * 用 bit 操作保证并发下只有一个执行者进入恢复流程。 */
 static unsigned long fw_state_restored_flag;
@@ -318,141 +315,129 @@ static int fw_state_write_bans(struct file *file, loff_t *pos, u32 *crc, char *b
                                size_t buf_size, struct fw_state_write_ctx *ctx) {
   struct fw_ban_row *rows;
   u64 now = ktime_get_real_seconds();
-  u32 offset = 0;
+  u32 total, got, i;
   int ret = 0;
 
-  rows = kmalloc_array(FW_STATE_PAGE, sizeof(*rows), GFP_KERNEL);
+  /*
+   * 一趟取全表再写出。fill 以 offset 跳过前 offset 条，按 64 行分页会让大表退化
+   * 成 O(n²)（65535 条目约百万级桶遍历与桶锁），两次遍历之间的增删还会让条目
+   * 漏写。代价是一次按当前条目数的临时行数组，用 kvcalloc 避免大块连续内存。
+   */
+  total = min_t(u32, fw_ban_count(), FW_STATE_MAX_BAN);
+  if (!total)
+    return 0;
+
+  rows = kvcalloc(total, sizeof(*rows), GFP_KERNEL);
   if (!rows)
     return -ENOMEM;
 
-  for (;;) {
-    u32 got = fw_ban_fill_entries(offset, FW_STATE_PAGE, rows);
-    u32 i;
+  got = fw_ban_fill_entries(0, total, rows);
+  for (i = 0; i < got; i++) {
+    struct fw_ban_row *r = &rows[i];
+    char ip_str[FW_INET6_STR_LEN];
+    char jail[sizeof(r->jail_name)];
+    char reason[sizeof(r->reason)];
+    u64 expire, duration;
+    int n;
 
-    for (i = 0; i < got; i++) {
-      struct fw_ban_row *r = &rows[i];
-      char ip_str[FW_INET6_STR_LEN];
-      char jail[sizeof(r->jail_name)];
-      char reason[sizeof(r->reason)];
-      u64 expire, duration;
-      int n;
+    /*
+     * 写绝对到期时刻（expire）与总时长（duration），而不是剩余时长：
+     * 恢复时 shift = expire - now 与写入时刻无关，断电/挂起多久都不会算错。
+     * 永久封禁用 expire = 0 表示。
+     */
+    if (r->is_permanent) {
+      expire = 0;
+      duration = 0;
+    } else {
+      expire = r->banned_at + r->duration_secs;
+      duration = r->duration_secs;
 
-      if (offset + i >= FW_STATE_MAX_BAN) {
-        ctx->dropped++;
-        continue;
-      }
-
-      /*
-       * 写绝对到期时刻（expire）与总时长（duration），而不是剩余时长：
-       * 恢复时 shift = expire - now 与写入时刻无关，断电/挂起多久都不会算错。
-       * 永久封禁用 expire = 0 表示。
-       */
-      if (r->is_permanent) {
-        expire = 0;
-        duration = 0;
-      } else {
-        expire = r->banned_at + r->duration_secs;
-        duration = r->duration_secs;
-
-        if (now >= expire)
-          continue; /* 已到期待摘链，不写入 */
-      }
-
-      /*
-       * 地址带前缀：网段封禁必须原样落盘，否则重启后按全长解释，/24 封禁缩水成
-       * 其中一台主机（见 fw_state.h 的格式表）。
-       */
-      fw_addr_to_str(r->af, &r->addr, ip_str, sizeof(ip_str));
-      /* jail 与 reason 都在本地拷贝上清洗，绝不改表节点本身 */
-      memcpy(jail, r->jail_name, sizeof(jail));
-      jail[sizeof(jail) - 1] = '\0';
-      fw_state_sanitize_field(jail, sizeof(jail));
-      memcpy(reason, r->reason, sizeof(reason));
-      reason[sizeof(reason) - 1] = '\0';
-      fw_state_sanitize_field(reason, sizeof(reason));
-
-      n = snprintf(buf, buf_size, "%s %s/%u %llu %llu %s %s\n",
-                   r->af == FW_AF_INET6 ? "BAN_V6" : "BAN_V4", ip_str,
-                   (unsigned int)r->prefix_len, (unsigned long long)expire,
-                   (unsigned long long)duration, jail[0] ? jail : "api",
-                   reason[0] ? reason : "(none)");
-      if (n >= (int)buf_size) {
-        ret = -ENOSPC;
-        goto out;
-      }
-      if (!fw_state_line_fits(ctx, n)) {
-        ctx->dropped++;
-        continue; /* 超出预算：不再写后续条目，文件保持在恢复端可接受的大小 */
-      }
-      ret = fw_state_write_chunk(file, pos, crc, buf, n);
-      if (ret)
-        goto out;
-      ctx->used += (size_t)n;
+      if (now >= expire)
+        continue; /* 已到期待摘链，不写入 */
     }
 
-    offset += got;
-    if (got < FW_STATE_PAGE)
-      break;
+    /*
+     * 地址带前缀：网段封禁必须原样落盘，否则重启后按全长解释，/24 封禁缩水成
+     * 其中一台主机（见 fw_state.h 的格式表）。
+     */
+    fw_addr_to_str(r->af, &r->addr, ip_str, sizeof(ip_str));
+    /* jail 与 reason 都在本地拷贝上清洗，绝不改表节点本身 */
+    memcpy(jail, r->jail_name, sizeof(jail));
+    jail[sizeof(jail) - 1] = '\0';
+    fw_state_sanitize_field(jail, sizeof(jail));
+    memcpy(reason, r->reason, sizeof(reason));
+    reason[sizeof(reason) - 1] = '\0';
+    fw_state_sanitize_field(reason, sizeof(reason));
+
+    n = snprintf(buf, buf_size, "%s %s/%u %llu %llu %s %s\n",
+                 r->af == FW_AF_INET6 ? "BAN_V6" : "BAN_V4", ip_str,
+                 (unsigned int)r->prefix_len, (unsigned long long)expire,
+                 (unsigned long long)duration, jail[0] ? jail : "api",
+                 reason[0] ? reason : "(none)");
+    if (n >= (int)buf_size) {
+      ret = -ENOSPC;
+      goto out;
+    }
+    if (!fw_state_line_fits(ctx, n)) {
+      ctx->dropped++;
+      continue; /* 超出预算：不再写后续条目，文件保持在恢复端可接受的大小 */
+    }
+    ret = fw_state_write_chunk(file, pos, crc, buf, n);
+    if (ret)
+      goto out;
+    ctx->used += (size_t)n;
   }
 
 out:
-  kfree(rows);
+  kvfree(rows);
   return ret;
 }
 
 static int fw_state_write_whitelist(struct file *file, loff_t *pos, u32 *crc, char *buf,
                                     size_t buf_size, struct fw_state_write_ctx *ctx) {
   struct fw_wl_row *rows;
-  u32 offset = 0;
+  u32 total, got, i;
   int ret = 0;
 
-  rows = kmalloc_array(FW_STATE_PAGE, sizeof(*rows), GFP_KERNEL);
+  /* 同封禁表：一趟取全表，分页采集在大表下是 O(n²) 且会漏项 */
+  total = min_t(u32, fw_wl_count(), FW_STATE_MAX_WL);
+  if (!total)
+    return 0;
+
+  rows = kvcalloc(total, sizeof(*rows), GFP_KERNEL);
   if (!rows)
     return -ENOMEM;
 
-  for (;;) {
-    u32 got = fw_wl_fill_entries(offset, FW_STATE_PAGE, rows);
-    u32 i;
+  got = fw_wl_fill_entries(0, total, rows);
+  for (i = 0; i < got; i++) {
+    struct fw_wl_row *r = &rows[i];
+    char ip_str[FW_INET6_STR_LEN];
+    char dev[sizeof(r->device_name)];
+    int n;
 
-    for (i = 0; i < got; i++) {
-      struct fw_wl_row *r = &rows[i];
-      char ip_str[FW_INET6_STR_LEN];
-      char dev[sizeof(r->device_name)];
-      int n;
-
-      if (offset + i >= FW_STATE_MAX_WL) {
-        ctx->dropped++;
-        continue;
-      }
-
-      fw_addr_to_str(r->af, &r->addr, ip_str, sizeof(ip_str));
-      /* device_name 可能来自接口名或外部下发，同样在本地拷贝上清洗 */
-      memcpy(dev, r->device_name, sizeof(dev));
-      dev[sizeof(dev) - 1] = '\0';
-      fw_state_sanitize_field(dev, sizeof(dev));
-      n = snprintf(buf, buf_size, "%s %s %u %s\n", r->af == FW_AF_INET6 ? "WL_V6" : "WL_V4",
-                   ip_str, r->prefix_len, dev[0] ? dev : "api");
-      if (n >= (int)buf_size) {
-        ret = -ENOSPC;
-        goto out;
-      }
-      if (!fw_state_line_fits(ctx, n)) {
-        ctx->dropped++;
-        continue; /* 超出预算：不再写后续条目，文件保持在恢复端可接受的大小 */
-      }
-      ret = fw_state_write_chunk(file, pos, crc, buf, n);
-      if (ret)
-        goto out;
-      ctx->used += (size_t)n;
+    fw_addr_to_str(r->af, &r->addr, ip_str, sizeof(ip_str));
+    /* device_name 可能来自接口名或外部下发，同样在本地拷贝上清洗 */
+    memcpy(dev, r->device_name, sizeof(dev));
+    dev[sizeof(dev) - 1] = '\0';
+    fw_state_sanitize_field(dev, sizeof(dev));
+    n = snprintf(buf, buf_size, "%s %s %u %s\n", r->af == FW_AF_INET6 ? "WL_V6" : "WL_V4",
+                 ip_str, r->prefix_len, dev[0] ? dev : "api");
+    if (n >= (int)buf_size) {
+      ret = -ENOSPC;
+      goto out;
     }
-
-    offset += got;
-    if (got < FW_STATE_PAGE)
-      break;
+    if (!fw_state_line_fits(ctx, n)) {
+      ctx->dropped++;
+      continue; /* 超出预算：不再写后续条目，文件保持在恢复端可接受的大小 */
+    }
+    ret = fw_state_write_chunk(file, pos, crc, buf, n);
+    if (ret)
+      goto out;
+    ctx->used += (size_t)n;
   }
 
 out:
-  kfree(rows);
+  kvfree(rows);
   return ret;
 }
 

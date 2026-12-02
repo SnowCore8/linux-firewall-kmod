@@ -378,6 +378,13 @@ exit:  shutting_down=1 → cancel delayed work → 注销 hook(v4, v6) → synch
 | `procfs.fwidl` `limit rates` | `where` 指向对应的模块参数声明 | 位置随参数表变化 |
 | `procfs.fwidl` defect 段 | 逐条处置，见下节 | 契约规定：缺陷被修复必须同步改写 |
 
+LIST_* 的冻结语义由内核侧兑现：`offset == 0` 用一趟遍历把整张表拷进行集
+（`fw_nl_snap_page`），一页装得下时直接实时填、不建会话；后续页只从行集拷贝，
+走完或 30 秒超时就释放，分配失败退回实时分页并告警。行集必须一趟拷完——
+`fw_*_fill_entries` 以 offset 跳过前 offset 条，分块采集会把大表退化成 O(n²)。
+状态保存（`fw_state.c`）、procfs 的 `bans` / `whitelist` / `rates` 与网卡白名单
+对账（`fw_netdev.c`）同样一趟取全表再按拷贝处理，不对可变哈希表做 offset 分页。
+
 ## 契约缺陷
 
 契约中的缺陷是**契约的一部分**，处置后契约必须同步。

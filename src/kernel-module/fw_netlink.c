@@ -399,18 +399,15 @@ static void fw_nl_page(u32 *limit, u32 page_max) {
  * 漏项或重复。daemon 把这种中间态当成「内核真相」去对账，结果是把仍在生效的封禁
  * 当成已解封，或把同一条目记两次。
  *
- * 这里改成「一次枚举 = 一份冻结行集」：offset == 0 建立快照（按当时的表内容拷贝），
- * 后续页只从快照取，走完即释放；超过 TTL 的会话由下一次分配回收。分配失败或会话
+ * 这里改成「一次枚举 = 一份冻结行集」：offset == 0 用一趟遍历把整张表拷进行集，
+ * 后续页只从行集取，走完即释放；超过 TTL 的会话由下一次分配回收。分配失败或会话
  * 丢失时退回实时分页并告警——降级仍可用，只是丢了冻结语义。
+ *
+ * 行集必须一趟拷完：fill 以 offset 跳过前 offset 条，分块采集会让大表退化成
+ * O(n²)，且每块都是独立遍历，中途增删依旧会让行集错位。
  *
  * 快照会话是内核内部状态，不是线格式报文，因此不叫 fw_nl_*，免得与契约结构混淆。
  * ==========================================================================*/
-
-union fw_nl_row {
-  struct fw_ban_row ban;
-  struct fw_wl_row wl;
-  struct fw_rate_row rate;
-};
 
 enum fw_nl_snap_kind {
   FW_NL_SNAP_BANS = 0,
@@ -423,7 +420,7 @@ enum fw_nl_snap_kind {
 #define FW_NL_SNAP_SLOTS 6
 /* 会话 TTL：一页之内没续上就作废，避免快照长期占内存 */
 #define FW_NL_SNAP_TTL (30 * HZ)
-/* 单份快照的行数上限：行宽约 96B，65536 行约 6.3MB，走 kvcalloc */
+/* 单份快照的行数上限：最大行宽约 96B，65536 行约 6.3MB，走 kvcalloc */
 #define FW_NL_SNAP_MAX_ROWS 65536U
 
 struct fw_list_snap {
@@ -433,7 +430,9 @@ struct fw_list_snap {
   unsigned long expires;
   u8 kind;
   bool used;
-  union fw_nl_row *rows;
+  /* 按 kind 对应的 fw_ban_row / fw_wl_row / fw_rate_row 数组：fill 直接写进来，
+   * 省掉一次等长临时缓冲与逐行搬运 */
+  void *rows;
 };
 
 static struct fw_list_snap fw_nl_snaps[FW_NL_SNAP_SLOTS];
@@ -450,77 +449,28 @@ static u32 fw_nl_snap_live_total(u8 kind) {
   }
 }
 
-/* 实时取一页到 union 行数组（快照构建与降级路径共用） */
-static u32 fw_nl_snap_live_page(u8 kind, u32 offset, u32 limit, union fw_nl_row *out) {
-  void *tmp;
-  size_t row_size;
-  u32 got, i;
-
-  if (!limit)
-    return 0;
-
+/* kind 对应的行宽：行集与降级路径按它算字节数 */
+static size_t fw_nl_row_size(u8 kind) {
   switch (kind) {
   case FW_NL_SNAP_BANS:
-    row_size = sizeof(struct fw_ban_row);
-    break;
+    return sizeof(struct fw_ban_row);
   case FW_NL_SNAP_WL:
-    row_size = sizeof(struct fw_wl_row);
-    break;
+    return sizeof(struct fw_wl_row);
   default:
-    row_size = sizeof(struct fw_rate_row);
-    break;
+    return sizeof(struct fw_rate_row);
   }
-
-  tmp = kvcalloc(limit, row_size, GFP_KERNEL);
-  if (!tmp)
-    return 0;
-
-  switch (kind) {
-  case FW_NL_SNAP_BANS: {
-    struct fw_ban_row *r = tmp;
-
-    got = fw_ban_fill_entries(offset, limit, r);
-    for (i = 0; i < got; i++)
-      out[i].ban = r[i];
-    break;
-  }
-  case FW_NL_SNAP_WL: {
-    struct fw_wl_row *r = tmp;
-
-    got = fw_wl_fill_entries(offset, limit, r);
-    for (i = 0; i < got; i++)
-      out[i].wl = r[i];
-    break;
-  }
-  default: {
-    struct fw_rate_row *r = tmp;
-
-    got = fw_rate_fill_entries(offset, limit, r);
-    for (i = 0; i < got; i++)
-      out[i].rate = r[i];
-    break;
-  }
-  }
-
-  kvfree(tmp);
-  return got;
 }
 
-/* 分块把当前表拷进冻结行集；返回实际拷到的条数 */
-static u32 fw_nl_snap_collect(u8 kind, union fw_nl_row *rows, u32 cap) {
-  u32 total = 0;
-
-  while (total < cap) {
-    u32 want = min_t(u32, FW_NL_DEFAULT_PAGE, cap - total);
-    u32 got = fw_nl_snap_live_page(kind, total, want, rows + total);
-
-    if (!got)
-      break;
-    total += got;
-    if (got < want)
-      break;
+/* 实时取一页到 kind 对应的行数组（offset == 0 即整表），行集与降级路径共用 */
+static u32 fw_nl_snap_live_page(u8 kind, u32 offset, u32 limit, void *out) {
+  switch (kind) {
+  case FW_NL_SNAP_BANS:
+    return fw_ban_fill_entries(offset, limit, out);
+  case FW_NL_SNAP_WL:
+    return fw_wl_fill_entries(offset, limit, out);
+  default:
+    return fw_rate_fill_entries(offset, limit, out);
   }
-  return total;
 }
 
 static void fw_nl_snap_release_locked(struct fw_list_snap *s) {
@@ -546,12 +496,16 @@ static struct fw_list_snap *fw_nl_snap_find_locked(u8 kind, u32 portid, u32 offs
 }
 
 /*
- * 分配一个会话槽并把行集容量设为当前表计数（后续由调用方填充）。
- * 表超过行数上限或内存不够时返回 NULL，调用方退回实时分页。
+ * 分配一个会话槽并把行集容量设为 count（后续由调用方一趟填满）。
+ * count 为 0、超过行数上限或内存不够时返回 NULL，调用方退回实时分页。
  */
-static struct fw_list_snap *fw_nl_snap_alloc_locked(u8 kind, u32 portid) {
+static struct fw_list_snap *fw_nl_snap_alloc_locked(u8 kind, u32 portid, u32 count) {
   struct fw_list_snap *s = NULL;
-  u32 n, i;
+  void *rows;
+  u32 i;
+
+  if (!count || count > FW_NL_SNAP_MAX_ROWS)
+    return NULL;
 
   for (i = 0; i < FW_NL_SNAP_SLOTS; i++) {
     if (!fw_nl_snaps[i].used) {
@@ -577,23 +531,18 @@ static struct fw_list_snap *fw_nl_snap_alloc_locked(u8 kind, u32 portid) {
     fw_nl_snap_release_locked(s);
   }
 
-  n = fw_nl_snap_live_total(kind);
-  if (n > FW_NL_SNAP_MAX_ROWS)
+  /* 先分配成功再占用槽位：失败时槽位保持空闲，不能留下 used=true 的半成品 */
+  rows = kvcalloc(count, fw_nl_row_size(kind), GFP_KERNEL);
+  if (!rows)
     return NULL;
 
   memset(s, 0, sizeof(*s));
   s->portid = portid;
   s->kind = kind;
   s->used = true;
-  s->count = n;
+  s->count = count;
+  s->rows = rows;
   s->expires = jiffies + FW_NL_SNAP_TTL;
-  if (n) {
-    s->rows = kvcalloc(n, sizeof(*s->rows), GFP_KERNEL);
-    if (!s->rows) {
-      memset(s, 0, sizeof(*s));
-      return NULL;
-    }
-  }
   return s;
 }
 
@@ -609,33 +558,35 @@ static void fw_nl_snap_reset(void) {
 }
 
 /*
- * 取一页：offset == 0 建立新快照，否则必须在会话里续页。
+ * 取一页：offset == 0 建立新快照（一页能装下时直接实时填，不建会话），
+ * 否则必须在会话里续页。
  * *total 返回「本次枚举的总条数」（快照条数，或降级时的实时表计数）。
  */
-static u32 fw_nl_snap_page(u8 kind, u32 portid, u32 offset, u32 limit,
-                           union fw_nl_row *out, u32 *total) {
-  struct fw_list_snap *s;
-  u32 got = 0;
+static u32 fw_nl_snap_page(u8 kind, u32 portid, u32 offset, u32 limit, void *out, u32 *total) {
+  struct fw_list_snap *s = NULL;
+  size_t row_size = fw_nl_row_size(kind);
+  u32 live, got = 0;
 
   mutex_lock(&fw_nl_snap_lock);
+  live = fw_nl_snap_live_total(kind);
 
   if (!offset) {
-    u32 planned, i;
-
-    /* 同一 portid 的同类旧会话作废：offset == 0 就是「重新枚举一次」 */
-    for (i = 0; i < FW_NL_SNAP_SLOTS; i++) {
-      struct fw_list_snap *old = &fw_nl_snaps[i];
-
-      if (old->used && old->kind == kind && old->portid == portid)
-        fw_nl_snap_release_locked(old);
+    /* 一页能取完：实时填一页就够，省掉整表拷贝与一个会话槽 */
+    if (live <= limit) {
+      mutex_unlock(&fw_nl_snap_lock);
+      got = fw_nl_snap_live_page(kind, 0, limit, out);
+      *total = got > live ? got : live;
+      return got;
     }
 
-    s = fw_nl_snap_alloc_locked(kind, portid);
+    /* 不主动作废旧会话：同一 portid 上「泵采样 + 面板刷新」可能同时在枚举，
+     * 新枚举若把对方那份删掉，对方下一页就只能退回实时分页。槽位不够时由
+     * 下面的 alloc 按 TTL/LRU 回收。 */
+    s = fw_nl_snap_alloc_locked(kind, portid, live);
     if (s) {
-      planned = s->count;
-      if (planned)
-        s->count = fw_nl_snap_collect(kind, s->rows, planned);
-      if (planned && !s->count) {
+      /* 一趟拷完：分块采集既 O(n²)，又会在两次遍历之间漏掉增删的行 */
+      s->count = fw_nl_snap_live_page(kind, 0, s->count, s->rows);
+      if (live && !s->count) {
         /* 采集失败：不能把空表当成「内核真相」报给 daemon */
         fw_nl_snap_release_locked(s);
         s = NULL;
@@ -648,35 +599,36 @@ static u32 fw_nl_snap_page(u8 kind, u32 portid, u32 offset, u32 limit,
     s = fw_nl_snap_find_locked(kind, portid, offset);
   }
 
-  if (s) {
-    *total = s->count;
-    if (offset < s->count) {
-      got = min_t(u32, limit, s->count - offset);
-      memcpy(out, s->rows + offset, (size_t)got * sizeof(*out));
-    }
-    s->next = offset + got;
-    if (s->next >= s->count)
-      fw_nl_snap_release_locked(s); /* 枚举走完 */
-    else
-      s->expires = jiffies + FW_NL_SNAP_TTL;
+  if (!s) {
     mutex_unlock(&fw_nl_snap_lock);
-    return got;
+    /* 只有「表里确实还有这些行、却找不到会话」才值得告警；枚举已走完的收尾空页
+     * 与降级后的末页都属于正常情况。 */
+    if (offset && offset < live)
+      pr_warn_ratelimited(
+        "netlink: 分页快照缺失（kind=%u offset=%u），退回实时分页\n", kind, offset);
+    *total = live;
+    return fw_nl_snap_live_page(kind, offset, limit, out);
   }
 
+  *total = s->count;
+  if (offset < s->count) {
+    got = min_t(u32, limit, s->count - offset);
+    memcpy(out, (char *)s->rows + (size_t)offset * row_size, (size_t)got * row_size);
+  }
+  s->next = offset + got;
+  if (s->next >= s->count)
+    fw_nl_snap_release_locked(s); /* 枚举走完 */
+  else
+    s->expires = jiffies + FW_NL_SNAP_TTL;
   mutex_unlock(&fw_nl_snap_lock);
-
-  if (offset)
-    pr_warn_ratelimited(
-      "netlink: 分页快照缺失（kind=%u offset=%u），退回实时分页\n", kind, offset);
-  *total = fw_nl_snap_live_total(kind);
-  return fw_nl_snap_live_page(kind, offset, limit, out);
+  return got;
 }
 
 static void fw_nl_send_bans_page(u32 portid, u32 seq, u32 offset, u32 limit) {
   struct sk_buff *skb;
   struct nlmsghdr *nlh;
   struct fw_list_bans_response *r;
-  union fw_nl_row *rows;
+  struct fw_ban_row *rows;
   struct fw_ban_entry *out;
   u32 got, total = 0, i;
   int ret;
@@ -705,7 +657,7 @@ static void fw_nl_send_bans_page(u32 portid, u32 seq, u32 offset, u32 limit) {
 
   out = (struct fw_ban_entry *)(r + 1);
   for (i = 0; i < got; i++) {
-    const struct fw_ban_row *br = &rows[i].ban;
+    const struct fw_ban_row *br = &rows[i];
 
     out[i].af = br->af;
     out[i].is_permanent = br->is_permanent;
@@ -756,7 +708,7 @@ static void fw_nl_send_whitelist_page(u32 portid, u32 seq, u32 offset, u32 limit
   struct nlmsghdr *nlh;
   struct fw_list_whitelist_response *r;
   struct fw_whitelist_entry *out;
-  union fw_nl_row *rows;
+  struct fw_wl_row *rows;
   u32 got, total = 0, i;
   int ret;
 
@@ -784,7 +736,7 @@ static void fw_nl_send_whitelist_page(u32 portid, u32 seq, u32 offset, u32 limit
 
   out = (struct fw_whitelist_entry *)(r + 1);
   for (i = 0; i < got; i++) {
-    const struct fw_wl_row *wr = &rows[i].wl;
+    const struct fw_wl_row *wr = &rows[i];
 
     out[i].af = wr->af;
     out[i].prefix_len = wr->prefix_len;
@@ -828,7 +780,7 @@ static void fw_nl_send_rates_page(u32 portid, u32 seq, u32 offset, u32 limit) {
   struct nlmsghdr *nlh;
   struct fw_list_rates_response *r;
   struct fw_rate_entry *out;
-  union fw_nl_row *rows;
+  struct fw_rate_row *rows;
   u64 pps, bps;
   u32 got, total = 0, i;
   int ret;
@@ -878,7 +830,7 @@ static void fw_nl_send_rates_page(u32 portid, u32 seq, u32 offset, u32 limit) {
 
   out = (struct fw_rate_entry *)(r + 1);
   for (i = 0; i < got; i++) {
-    const struct fw_rate_row *rr = &rows[i].rate;
+    const struct fw_rate_row *rr = &rows[i];
 
     out[i].af = rr->af;
     memset(out[i].pad, 0, sizeof(out[i].pad));
