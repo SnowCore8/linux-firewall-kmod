@@ -43,65 +43,7 @@ type Config struct {
 	Sources []SourceConfig `yaml:"sources"`
 }
 
-// DefaultConfig 返回默认配置，内置推荐情报源。
-//
-// 默认启用全部内置源：IPsum、FireHOL Level 1、DShield、Blocklist.de、Feodo Tracker。
-func DefaultConfig() Config {
-	return Config{
-		Enabled:          true,
-		RefreshInterval:  24 * time.Hour,
-		HTTPTimeout:      30 * time.Second,
-		MaxRetries:       3,
-		FailureThreshold: 3,
-		CooldownDuration: 1 * time.Hour,
-		CacheDir:         "/var/lib/firewall/threat-cache",
-		Sources: []SourceConfig{
-			{
-				Name:       "ipsum",
-				URL:        "https://raw.githubusercontent.com/stamparm/ipsum/master/ipsum.txt",
-				Enabled:    true,
-				Category:   "abuse",
-				Confidence: 0.8,
-			},
-			{
-				Name:       "firehol_level1",
-				URL:        "https://raw.githubusercontent.com/firehol/blocklist-ipsets/master/firehol_level1.netset",
-				Enabled:    true,
-				Category:   "abuse",
-				Confidence: 0.85,
-			},
-			{
-				Name:       "dshield",
-				URL:        "https://isc.sans.edu/block.txt",
-				Enabled:    true,
-				Category:   "scanner",
-				Confidence: 0.7,
-			},
-			{
-				Name:       "blocklist_de",
-				URL:        "https://lists.blocklist.de/lists/all.txt",
-				Enabled:    true,
-				Category:   "abuse",
-				Confidence: 0.75,
-			},
-			{
-				Name:       "feodo",
-				URL:        "https://feodotracker.abuse.ch/downloads/ipblocklist.csv",
-				Enabled:    true,
-				Category:   "botnet",
-				Confidence: 0.9,
-			},
-		},
-	}
-}
-
-// EnabledSources 返回配置中启用的源列表。
-func (c *Config) EnabledSources() []SourceConfig {
-	var result []SourceConfig
-	for _, src := range c.Sources {
-		if src.Enabled {
-			result = append(result, src)
-		}
-	}
-	return result
-}
+// 本包只声明传播路径上的类型，不提供默认值：内置源清单（URL、分类、置信度）与
+// 各时段默认值只由 config 包的 DefaultThreatFeedsConfig 定义，组合根从这里取一份
+// 配置折算成 Config 后交给 NewFeedManager。此处再抄一份默认值会让改配置的人漏改
+// 另一份，两处不一致时线上行为取决于哪一份先被读到。
