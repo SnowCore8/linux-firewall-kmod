@@ -78,6 +78,7 @@ enum MsgType : u16 {
     DAEMON_REGISTER         = 22   # daemon → 内核：注册为唯一守护进程
     DAEMON_REGISTER_ACK     = 23   # 内核 → daemon：注册确认 / 拒绝
     SET_PROTECTED_PORTS     = 24   # daemon → 内核：受保护端口位图
+    CLEAR_INTEL_BANS        = 25   # daemon → 内核：撤销全部情报名单条目
 }
 
 # 配置项标志位；声明位序号，生成器左移
@@ -443,6 +444,16 @@ message SetProtectedPorts {
     u32      count    # 置位端口数（观测用；内核不据此推导布局）
     u8[8192] bitmap   # 65536 位，位 i = 端口 i 受保护
 }
+
+# 撤销全部情报名单条目（reason 以 "intel:" 开头）。
+#
+# 不能用「列出再逐条撤销」代替：读侧遍历按设计跳过 intel 条目（否则状态快照、
+# 封禁列表与 procfs 会被十几万行名单淹没），daemon 根本看不到它们。没有这条命令，
+# 上一进程遗留的名单只能等模块重载或表满才算完——名单默认永久，关掉 preload
+# 也回收不了，最终把封禁表撑满、真实攻击封禁被拒。
+#
+# 无载荷；成功无回执，失败走 CMD_RESULT。内核把删除条数写进 dmesg。
+message ClearIntelBans = MsgType::CLEAR_INTEL_BANS
 
 # 封禁列表分页查询
 message ListBansQuery {

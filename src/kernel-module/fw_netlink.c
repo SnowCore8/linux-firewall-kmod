@@ -1414,6 +1414,16 @@ static void fw_nl_recv_msg_body(struct sk_buff *skb) {
       fw_nl_send_analysis_response(portid, be32_to_cpu(h->seq));
       break;
 
+    case FW_MSG_TYPE_CLEAR_INTEL_BANS: {
+      u32 removed;
+
+      if (fw_is_shutting_down())
+        break;
+      removed = fw_ban_clear_intel();
+      pr_info("netlink: 清除情报名单条目 %u 条\n", removed);
+      break;
+    }
+
     default:
       pr_warn_ratelimited("netlink: 未知消息类型 %u\n", type);
       break;

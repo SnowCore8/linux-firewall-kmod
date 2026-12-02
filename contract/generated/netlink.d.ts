@@ -44,6 +44,7 @@ export enum MsgType {
   DaemonRegister = 22,
   DaemonRegisterAck = 23,
   SetProtectedPorts = 24,
+  ClearIntelBans = 25,
 }
 
 export const ConfigFlags = {
@@ -303,6 +304,10 @@ export interface SetProtectedPorts {
   bitmap: Uint8Array;
 }
 
+export interface ClearIntelBans {
+  hdr: MsgHdr;
+}
+
 export interface ListBansQuery {
   hdr: MsgHdr;
   offset: number;
@@ -377,6 +382,7 @@ export const WIRE_SIZES: Record<string, number> = {
   UnbanIp: 66,
   SetConfig: 116,
   SetProtectedPorts: 8208,
+  ClearIntelBans: 12,
   ListBansQuery: 20,
   ListWhitelistQuery: 20,
   ListRatesQuery: 20,

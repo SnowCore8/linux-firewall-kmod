@@ -80,4 +80,12 @@ u32 fw_ban_fill_entries(u32 offset, u32 limit, struct fw_ban_row *rows);
 /* 供白名单变更联动：解封落在某子网/精确地址内的条目 */
 void fw_ban_del_matching(u8 af, const void *network, u8 prefix_len);
 
+/*
+ * 撤销全部情报名单条目（reason 以 "intel:" 开头），返回删除条数。
+ *
+ * 读侧遍历按设计跳过这类条目，daemon 无法逐条列举，只能由内核整表清理：
+ * 否则上一进程遗留的名单要等模块重载或表满才消失。
+ */
+u32 fw_ban_clear_intel(void);
+
 #endif /* FW_BAN_H */

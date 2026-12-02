@@ -8,7 +8,7 @@
     "enum AddrFamily: 2 个成员，宽度 u8",
     "enum BanAction: 2 个成员，宽度 u8",
     "enum WhitelistAction: 2 个成员，宽度 u8",
-    "enum MsgType: 24 个成员，宽度 u16",
+    "enum MsgType: 25 个成员，宽度 u16",
     "bits ConfigFlags: 14 个标志，宽度 u32",
     "bits DynThresholdFlags: 3 个标志，宽度 u32",
     "公共头 MsgHdr: 12 字节",
@@ -28,6 +28,7 @@
     "message UnbanIp: 定长 66 字节",
     "message SetConfig: 定长 116 字节",
     "message SetProtectedPorts: 定长 8208 字节",
+    "message ClearIntelBans: 定长 12 字节",
     "message ListBansQuery: 定长 20 字节",
     "message ListWhitelistQuery: 定长 20 字节",
     "message ListRatesQuery: 定长 20 字节",
@@ -94,7 +95,8 @@
         "ANALYSIS_RESPONSE": 21,
         "DAEMON_REGISTER": 22,
         "DAEMON_REGISTER_ACK": 23,
-        "SET_PROTECTED_PORTS": 24
+        "SET_PROTECTED_PORTS": 24,
+        "CLEAR_INTEL_BANS": 25
       }
     }
   },
@@ -1363,6 +1365,12 @@
         }
       ],
       "msg_type": "MsgType::SET_PROTECTED_PORTS"
+    },
+    "ClearIntelBans": {
+      "kind": "message",
+      "size": 12,
+      "fields": [],
+      "msg_type": "MsgType::CLEAR_INTEL_BANS"
     },
     "ListBansQuery": {
       "kind": "message",

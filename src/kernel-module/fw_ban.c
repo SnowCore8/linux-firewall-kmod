@@ -752,6 +752,54 @@ void fw_ban_del_matching(u8 af, const void *network, u8 prefix_len) {
   }
 }
 
+u32 fw_ban_clear_intel(void) {
+  struct fw_ban_table *tables[] = { &fw_info.ban_v4, &fw_info.ban_v6 };
+  struct fw_ban_node *n;
+  struct hlist_node *tmp;
+  u32 total = 0, ti;
+  u8 L;
+
+  /*
+   * 不递增 unbans：这条路径是回收上一进程遗留的名单，不是「解封一条」。
+   * ban_count 必须同步减——容量判定与 /proc/firewall/stats 都读它，
+   * 漏减会让表看似已满而拒绝后续封禁。
+   */
+  for (ti = 0; ti < ARRAY_SIZE(tables); ti++) {
+    struct fw_ban_table *t = tables[ti];
+
+    for (L = 0; L <= t->max_prefix; L++) {
+      struct fw_ban_layer *layer = &t->layers[L];
+      u32 bkt, nbuckets = 1U << layer->bucket_bits;
+
+      for (bkt = 0; bkt < nbuckets; bkt++) {
+        u32 removed = 0;
+
+        spin_lock_bh(&layer->locks[bkt]);
+        hlist_for_each_entry_safe(n, tmp, &layer->buckets[bkt], hash) {
+          if (strncmp(n->reason, FW_BAN_REASON_INTEL_PREFIX, FW_BAN_REASON_INTEL_PREFIX_LEN) != 0)
+            continue;
+          timer_delete(&n->expire_timer);
+          hlist_del_init_rcu(&n->hash);
+          atomic_dec(&fw_info.ban_count);
+          call_rcu(&n->rcu, fw_ban_free_rcu);
+          removed++;
+        }
+        spin_unlock_bh(&layer->locks[bkt]);
+
+        /* 位图维护在桶锁之外（本文件不允许两把 ban 锁嵌套持有） */
+        if (removed) {
+          fw_ban_layer_release(t, L, removed);
+          total += removed;
+        }
+      }
+    }
+  }
+
+  if (total)
+    fw_state_mark_dirty();
+  return total;
+}
+
 /* ============================================================================
  * 状态恢复（跳过泛洪闸门；白名单前检由 fw_state.c 负责）
  * ==========================================================================*/

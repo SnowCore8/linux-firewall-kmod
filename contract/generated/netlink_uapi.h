@@ -53,6 +53,7 @@ enum fw_msg_type {
     FW_MSG_TYPE_DAEMON_REGISTER = 22,
     FW_MSG_TYPE_DAEMON_REGISTER_ACK = 23,
     FW_MSG_TYPE_SET_PROTECTED_PORTS = 24,
+    FW_MSG_TYPE_CLEAR_INTEL_BANS = 25,
 };
 /* 枚举底层宽度 u16 -> __u16 */
 
@@ -334,6 +335,11 @@ struct fw_set_protected_ports {
     __u8 bitmap[8192];
 } __packed;
 _Static_assert(sizeof(struct fw_set_protected_ports) == 8208, "set_protected_ports 布局必须为 8208 字节");
+
+struct fw_clear_intel_bans {
+    struct fw_msg_hdr hdr;
+} __packed;
+_Static_assert(sizeof(struct fw_clear_intel_bans) == 12, "clear_intel_bans 布局必须为 12 字节");
 
 struct fw_list_bans_query {
     struct fw_msg_hdr hdr;
