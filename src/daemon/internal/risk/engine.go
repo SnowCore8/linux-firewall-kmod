@@ -5,6 +5,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/snowcore8/linux-firewall-kmod/daemon/internal/decision"
 )
 
 // Engine 是多维风险向量引擎的状态管理器。
@@ -148,59 +150,8 @@ func (e *Engine) SetVector(ip string, vec RiskVector, lastEvent int64) {
 	}
 }
 
-// ComputeEffectiveThreshold 计算有效阈值（加法模型）。
-//
-// 公式：baseThreshold + peakAddend + internalAddend + reputationAdjustment
-//
-//	baseThreshold：配置值（max_retries）
-//	peakAddend：高峰期固定加 2（不再乘 1.5）
-//	internalAddend：内网固定加 3（不再乘 2.0）
-//	reputationAdjustment：信誉调整（-2 到 0）
-//
-// 修复旧乘法模型的 Bug：内网(2.0) × 低信誉(0.5) = 1.0，导致系数抵消。
-func (e *Engine) ComputeEffectiveThreshold(
-	ip string,
-	baseThreshold uint32,
-	peakHours bool,
-	internal bool,
-	reputationScore uint32,
-) uint32 {
-	addend := int(baseThreshold)
-
-	if peakHours {
-		addend += 2
-	}
-
-	if internal {
-		addend += 3
-	}
-
-	addend += ReputationAdjustment(reputationScore)
-
-	if addend < 1 {
-		addend = 1
-	}
-
-	return uint32(addend)
-}
-
-// ReputationAdjustment 根据信誉分返回阈值调整值（连续函数，非阶梯）。
-//
-//	信誉 >= 80：0（高信誉不调整）
-//	信誉 >= 50：-1（中信誉减 1）
-//	信誉 < 50：-2（低信誉减 2）
-//
-// 加法模型：信誉分映射为阈值调整量。
-func ReputationAdjustment(score uint32) int {
-	switch {
-	case score >= 80:
-		return 0
-	case score >= 50:
-		return -1
-	default:
-		return -2
-	}
-}
+// 有效阈值与信誉调整由 decision 包独家实现：评分引擎只负责比较「向量加权和 >= 阈值」，
+// 阈值如何组合属于判定层语义，不在本包重复一份。
 
 // ShouldBan 判定指定 IP 是否应被封禁。
 //
@@ -218,7 +169,7 @@ func (e *Engine) ShouldBan(
 	}
 
 	total := vec.Total(e.weights)
-	threshold := e.ComputeEffectiveThreshold(ip, baseThreshold, peakHours, internal, reputationScore)
+	threshold := decision.EffectiveThreshold(baseThreshold, peakHours, internal, reputationScore)
 
 	return total >= float64(threshold)
 }

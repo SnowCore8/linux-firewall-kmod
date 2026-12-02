@@ -41,6 +41,7 @@
 - **移除分析检测的死参数 `eventLimit`** - `DetectPeriodicAttackers` / `DetectCollaborativeAttacks` 的间隔统计与滑窗早已改为 SQL 聚合与流式扫描，参数不再参与计算却仍留在签名里（调用方固定传 10000），读代码的人会误以为存在行数截断保护
 - **情报源默认值只留一份** - `threatfeeds.DefaultConfig` 与 `Config.EnabledSources` 没有任何调用点，却是内置源清单（5 个源的 URL、分类、置信度）与各时段默认值的第二份拷贝：改配置的人只改 `config.DefaultThreatFeedsConfig` 那一份，两处不一致时实际行为取决于哪一份生效。现删除这两个死符号，默认值只由 `config` 定义，组合根按字段折算成 `threatfeeds.Config` 后交给 `NewFeedManager`
 - **情报源解析骨架收敛到 `parseFeedLines`** - 五个适配器原先各复制一份「容量上限检查、空行与整行注释跳过、条目归一、被拒条目计数、汇总告警」的循环，新增一个源要抄十来行且容易漏项：漏上限会让一次解析撑爆内存，漏计数会让坏数据静默消失。现各源只提供 `lineExtractor` 说明地址落在哪一列，IPsum 的 COUNT 派生置信度通过返回值覆盖基数
+- **有效阈值与信誉调整只留一份实现** - `risk` 包另有一份与 `decision` 逐字相同的 `ReputationAdjustment`，以及 `Engine.ComputeEffectiveThreshold`：后者的 `ip` 参数在函数体内从未使用，`peak`/`internal` 加数还是硬编码的 2 和 3；两份注释都写着「连续函数，非阶梯」，与实际的三档阶梯相反。现删除 `risk` 的两份副本，`ShouldBan` 直接调 `decision.EffectiveThreshold`，阈值组合的语义只在 `decision` 定义；`risk` 侧冗余的阈值与信誉调整单测随之移除，同一组用例由 `decision/policy_test.go` 覆盖得更多（多出阈值 0 与 1 的下限用例）
 
 ### 文档
 - **前置拦截容量实测校准** - `docs/zh/configuration/threat-feeds.md` 补实测换算：单条 192 B、17.9 万条约 34 MB、内核插入 9.1 万条/秒、逐条撤销 2.3 秒；给出按名单规模选参数的对照表；提示 `CONFIG_SLAB_FREELIST_RANDOM` 下缓存名形如 `kmalloc-rnd-09-192`，按 `kmalloc-192` 精确匹配会漏；参数示例改为只调 `fw_max_ban_entries`（名单已不占泛洪闸门），`rate_per_sec` 上限改为 200000

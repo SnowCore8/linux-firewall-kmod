@@ -54,7 +54,7 @@ func IsInternal(ip netip.Addr) bool {
 //	baseThreshold：配置值（max_retries）
 //	peakAddend：高峰期固定加 2
 //	internalAddend：内网固定加 3
-//	reputationAdjustment：信誉调整（-2 到 0，连续函数）
+//	reputationAdjustment：信誉调整，按信誉分阶梯分档（≥80 取 0，≥50 取 -1，其余 -2）
 //
 // 各因子相加而非相乘：内网低信誉 IP 的阈值 = base + 3 - 2 = base + 1，
 // 高于外网低信誉 IP（base - 2），任意两个系数都不会互相抵消。
