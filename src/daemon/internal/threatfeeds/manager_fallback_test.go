@@ -140,10 +140,14 @@ func TestRefreshAllMergesCacheFallback(t *testing.T) {
 
 	mgr.mu.RLock()
 	stats := mgr.stats["ipsum"]
-	failures, statsErr := stats.ConsecutiveFailures, stats.Error
+	failures, statsErr, entries := stats.ConsecutiveFailures, stats.Error, stats.EntryCount
 	mgr.mu.RUnlock()
 	if failures != 1 || statsErr == nil {
 		t.Fatalf("连续失败 = %d, Error = %v，期望 1 与非空", failures, statsErr)
+	}
+	// 回退条目在生效，读数必须跟着：entry_count=0 会让面板把「有名单」显示成空名单。
+	if entries != 1 {
+		t.Fatalf("回退后 entry_count = %d，期望 1", entries)
 	}
 }
 

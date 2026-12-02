@@ -395,6 +395,14 @@ func (m *FeedManager) updateSourceStats(result RefreshResult) {
 		stats.Error = result.Err
 		stats.ErrorCount++
 		stats.ConsecutiveFailures++
+		// 缓存回退的条目确实在生效，读数必须按生效条数记：否则面板显示
+		// entry_count=0 + error，运维会以为名单空了，实际仍在拦。LastUpdate
+		// 不跟着刷新——回退不冒充「刚刚拉取成功」。
+		if result.FromCache {
+			stats.EntryCount = len(result.Entries)
+		} else {
+			stats.EntryCount = 0
+		}
 
 		// 达到熔断阈值：设置冷却截止时间
 		if stats.ConsecutiveFailures >= m.cfg.FailureThreshold && stats.CircuitBrokenUntil.IsZero() {
