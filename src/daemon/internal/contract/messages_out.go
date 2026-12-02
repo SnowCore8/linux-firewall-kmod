@@ -412,6 +412,11 @@ func AnalysisQuery(seq uint32) []byte { return headerOnly(MsgAnalysisQuery, seq)
 // DaemonRegister 编码单守护进程注册请求（仅头）。
 func DaemonRegister(seq uint32) []byte { return headerOnly(MsgDaemonRegister, seq) }
 
+// ClearIntelBans 编码「撤销全部情报名单条目」请求（仅头）。
+//
+// 读侧遍历跳过 intel 条目，daemon 无法逐条列举；上一进程遗留的名单只能由内核整表清理。
+func ClearIntelBans(seq uint32) []byte { return headerOnly(MsgClearIntelBans, seq) }
+
 // DecodeHeaderOnly 校验一个仅含公共头的报文并返回其头。
 func DecodeHeaderOnly(b []byte, want MsgType) (Header, error) {
 	h, err := ParseHeader(b)

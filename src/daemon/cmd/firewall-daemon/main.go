@@ -700,12 +700,19 @@ func run(args []string) error {
 				}
 				// 租约确认后才轮到情报前置：注册前内核丢弃一切指令，这时下发只会
 				// 被静默丢掉。先清上一进程遗留的 intel 条目，再按当前缓存重建。
+				//
+				// 清理必须在 MarkLeaseClaimed 之前：闸门一开，下发协程就会把刷新回调
+				// 攒下的快照发出去，与清理并发——先发的条目会被清理删掉，而同步器已
+				// 把它们记成「已生效」，后续差集算不出差异，这批名单就永久丢了。
 				if kernelClient != nil {
-					if preloadRT != nil {
-						preloadRT.MarkLeaseClaimed()
-					}
 					go func() {
-						pruneIntelBans(kernelClient, logger)
+						// 读侧遍历跳过 intel 条目，daemon 无法逐条撤销，只能请内核整表清理。
+						if _, err := kernelClient.ClearIntelBans(); err != nil {
+							logger.Warn("清理遗留情报条目失败", "error", err)
+						}
+						if preloadRT != nil {
+							preloadRT.MarkLeaseClaimed()
+						}
 						if preloadRT != nil && feedMgr != nil {
 							preloadRT.Sync(feedMgr.Snapshot())
 						}
@@ -1590,42 +1597,4 @@ func (s kernelBanSyncer) Ban(addr netip.Addr, prefixLen uint8, durationSecs uint
 func (s kernelBanSyncer) Unban(addr netip.Addr, prefixLen uint8) error {
 	_, err := s.client.Unban(addr, prefixLen)
 	return err
-}
-
-// pruneIntelBans 删除内核里遗留的情报前置条目。
-//
-// 本进程的 applied 集合在重启后是空的；不清理的话，旧名单会一直留在内核里，
-// 配置关掉 preload 也不会消失。它在租约确认后、首次同步前执行。
-func pruneIntelBans(client *kernel.Client, logger *slog.Logger) {
-	entries, err := client.ListBansAll(kernel.DefaultRequestTimeout)
-	if err != nil {
-		logger.Warn("清理遗留情报条目失败：无法列出内核封禁表", "error", err)
-		return
-	}
-	removed := 0
-	for i := range entries {
-		e := &entries[i]
-		if !strings.HasPrefix(e.Reason, bans.IntelReasonPrefix) {
-			continue
-		}
-		var addr netip.Addr
-		switch e.AF {
-		case contract.AFInet:
-			var v4 [4]byte
-			copy(v4[:], e.Addr[:4])
-			addr = netip.AddrFrom4(v4)
-		case contract.AFInet6:
-			addr = netip.AddrFrom16(e.Addr).Unmap()
-		default:
-			continue
-		}
-		if _, err := client.Unban(addr, e.PrefixLen); err != nil {
-			logger.Warn("清理遗留情报条目失败", "addr", addr.String(), "error", err)
-			continue
-		}
-		removed++
-	}
-	if removed > 0 {
-		logger.Info("已清理遗留情报条目", "entries", removed)
-	}
 }

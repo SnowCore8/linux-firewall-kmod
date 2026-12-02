@@ -255,6 +255,19 @@ func (c *Client) SetProtectedPorts(bitmap [contract.ProtectedPortsLen]byte) (Del
 	return Delivered{}, nil
 }
 
+// ClearIntelBans 请求内核撤销全部情报名单条目（reason 以 intel: 开头）。
+//
+// 不能用「列出来再逐条撤销」代替：读侧遍历按设计跳过 intel 条目，daemon 看不到
+// 上一进程留下的名单，只能由内核整表清理。返回值只表示已投递；删除条数记在
+// 内核 dmesg，失败走 CmdResult。
+func (c *Client) ClearIntelBans() (Delivered, error) {
+	payload := contract.ClearIntelBans(c.allocSeq())
+	if err := c.transport.Send(payload); err != nil {
+		return Delivered{}, err
+	}
+	return Delivered{}, nil
+}
+
 // AddWhitelist 添加白名单。返回值表示已投递。
 func (c *Client) AddWhitelist(addr netip.Addr, prefixLen uint8, device string) (Delivered, error) {
 	af, a, err := addrToWire(addr)

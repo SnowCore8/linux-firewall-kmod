@@ -485,6 +485,7 @@ func TestHeaderOnlyCommands(t *testing.T) {
 		{"StatsQuery", StatsQuery(91), MsgStatsQuery},
 		{"AnalysisQuery", AnalysisQuery(92), MsgAnalysisQuery},
 		{"DaemonRegister", DaemonRegister(93), MsgDaemonRegister},
+		{"ClearIntelBans", ClearIntelBans(94), MsgClearIntelBans},
 	} {
 		if len(tc.b) != HdrLen {
 			t.Fatalf("%s 长度 %d，期望 %d", tc.name, len(tc.b), HdrLen)

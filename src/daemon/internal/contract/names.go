@@ -31,6 +31,7 @@ var msgTypeNames = map[MsgType]string{
 	MsgDaemonRegister:        "DaemonRegister",
 	MsgDaemonRegisterAck:     "DaemonRegisterAck",
 	MsgSetProtectedPorts:     "SetProtectedPorts",
+	MsgClearIntelBans:        "ClearIntelBans",
 }
 
 // String 返回消息类型的诊断名；未定义的取值返回 `未知(<n>)`。

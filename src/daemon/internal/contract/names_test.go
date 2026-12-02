@@ -12,6 +12,7 @@ func TestMsgTypeNamesAreCompleteAndUnique(t *testing.T) {
 		MsgRemoveWhitelist, MsgConfigAck, MsgListRatesQuery, MsgListRatesResponse,
 		MsgWhitelistStateChange, MsgCmdResult, MsgConfigChange, MsgAnalysisQuery,
 		MsgAnalysisResponse, MsgDaemonRegister, MsgDaemonRegisterAck, MsgSetProtectedPorts,
+		MsgClearIntelBans,
 	} {
 		if !name.Known() {
 			t.Fatalf("消息类型 %d 缺少诊断名", uint16(name))
@@ -27,7 +28,7 @@ func TestMsgTypeNamesAreCompleteAndUnique(t *testing.T) {
 	if got := msgTypeNames[MsgDdosEvent]; got != "DdosEvent" {
 		t.Fatalf("DdosEvent 名=%q", got)
 	}
-	if MsgType(0).Known() || MsgType(25).Known() {
+	if MsgType(0).Known() || MsgType(26).Known() {
 		t.Fatalf("未定义的取值不应判为已知")
 	}
 	if got := MsgType(99).String(); got != "未知(99)" {

@@ -90,6 +90,7 @@ const (
 	MsgDaemonRegister        MsgType = 22
 	MsgDaemonRegisterAck     MsgType = 23
 	MsgSetProtectedPorts     MsgType = 24
+	MsgClearIntelBans        MsgType = 25
 )
 
 // ConfigFlags 是 SetConfig / ConfigChange 的 flags 字段位标志（位序号见契约）。
@@ -310,6 +311,7 @@ var wireLayouts = map[string]wireLayout{
 	"StatsQuery":            {HdrLen, map[string]int{}},
 	"AnalysisQuery":         {HdrLen, map[string]int{}},
 	"DaemonRegister":        {HdrLen, map[string]int{}},
+	"ClearIntelBans":        {HdrLen, map[string]int{}},
 }
 
 // tailElems 声明各分页响应的尾部元素：元素类型、元素字节数、单页上限。
