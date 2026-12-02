@@ -241,6 +241,7 @@ procfs 与 netlink 复用同一条路径（`fw_wl.c` 调 `fw_ban_del_matching()`
 |------|------|------|
 | netlink | `BAN_IP` / `UNBAN_IP` / `ADD_WHITELIST` / `REMOVE_WHITELIST` / `SET_CONFIG` | 下发封禁、解封、白名单变更与配置 |
 | netlink | `SET_PROTECTED_PORTS` | 下发受保护端口位图（65536 位）；仅集合变化时发 |
+| netlink | `CLEAR_INTEL_BANS` | 内核整表撤销 reason 以 `intel:` 开头的条目；读侧分页跳过这类条目，守护进程无法逐条列举 |
 | netlink | `DAEMON_REGISTER` | 单守护进程注册租约 |
 | ProcFS 写 | `/proc/firewall/bans`（0600） | `<ip>` / `<ip> <seconds>` / `<ip> 0` / `unban <ip>` |
 | ProcFS 写 | `/proc/firewall/whitelist`（0600） | `add <subnet>` / `<subnet>` / `remove <subnet>` |
