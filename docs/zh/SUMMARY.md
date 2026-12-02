@@ -17,6 +17,7 @@
   * [用户态守护进程](architecture/daemon.md)
   * [Web 前端](architecture/frontend.md)
   * [数据流](architecture/data-flow.md)
+  * [架构图集](architecture/diagrams.md)
 
 * [运维管理](operations/README.md)
   * [管理命令](operations/management.md)

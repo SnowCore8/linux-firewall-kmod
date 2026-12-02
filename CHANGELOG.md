@@ -42,6 +42,7 @@
 - **离线回退语义写入运维文档** - 新增「离线回退（磁盘缓存）」小节与 `cache_dir` 参数行：回退不刷新 `lastUpdate`、只存原文、原子写与路径收敛、目录需可写（`ReadWritePaths` 内）、回退条目的过期时间按重解时刻计算；「性能影响」的磁盘 IO 一行由「无持久化」改为实际写入量与回退能力
 - **前置拦截容量与下发纪律同步** - `threat-feeds.md` 说明 `max_entries` 超内核容量 4/5 时自动收敛（及告警字段）、下发队列固定 1024 条与背压、刷新回调只登记快照不阻塞、租约确认前的回调不下发；`architecture/daemon.md` 的 `protected-ports` 由「启动即下发」改为「租约确认后下发」
 - **情报清理链路同步** - `architecture/data-flow.md` 的用户态→内核表补 `CLEAR_INTEL_BANS` 行；`threat-feeds.md` 说明遗留条目只能由内核整表撤销，以及清理必须早于下发闸门打开
+- **新增架构图集** - `architecture/diagrams.md`：部署视图、执行体、包依赖、日志→判定→封禁时序、情报前置链路、内核判定流程、netlink 命令地图、启动与租约、procfs 与 HTTP 面、持久化模型、契约生成链，共 12 张图
 
 ### 配置回写
 - **目录模式支持面板保存** - `PUT /config` 不再在目录部署下回 40004：写 `<dir>/_webui.yaml`（webui / ddos / capacity 与三个功能开关），jail 启停写 `<dir>/_jail_enabled.yaml`；两者都是 `_` 前缀的运行期覆盖文件，加载时最后合并，运维的预置文件一字不动
