@@ -149,8 +149,12 @@ OLD_VER="$(dpkg-query -W -f='${Version}' linux-firewall-kmod 2>/dev/null || true
 REINSTALL_FLAG=""
 [ "$OLD_VER" = "$NEW_VER" ] && REINSTALL_FLAG="--reinstall"
 if ! DEBIAN_FRONTEND=noninteractive apt-get install -y $REINSTALL_FLAG /tmp/linux-firewall-kmod.deb; then
-    echo "❌ 安装失败，清理半配置状态..."
-    dpkg --remove --force-remove-reinstreq linux-firewall-kmod 2>/dev/null || true
+    # 不能在这里 dpkg --remove：那会把已装好的守护进程、单元文件和各内核的 .ko
+    # 一并删掉。postinst 编译失败（小内存机器被 OOM killer 杀掉就会失败）时，
+    # 这个「清理」等于把原本可用的部署拆成无防火墙状态，且重启也不会自己恢复。
+    # 半配置状态不阻塞下一次安装：重跑本脚本时 apt 会重新跑 configure。
+    echo "❌ 安装失败（包停在待配置状态，已安装的文件未被清理）"
+    echo "   排查后可重跑本脚本；确需彻底卸载请手动 dpkg --purge"
     exit 1
 fi
 rm -f /tmp/linux-firewall-kmod.deb

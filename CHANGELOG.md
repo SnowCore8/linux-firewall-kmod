@@ -67,6 +67,11 @@
 - `DEFECTS.md` 改为回归核对要点，逐项列出当前机制与落点；内核模块参数、状态文件格式、daemon 协程与持久层纪律同步更新
 - 新增底账队列单测（运行消费、满时丢弃、关停排空）
 
+### 打包与部署
+- **DKMS 并发度按内存折算** - DKMS 3.x 会给顶层 `make` 自动补 `-j$(nproc)`，递归 make 继承同一个 jobserver，890Mi 的机器上两个 `cc1` 同时跑被 OOM killer 杀掉，`make.log` 只留一句 `Killed signal terminated program cc1`。`Makefile.dkms` 现在显式给子 make 传 `-j`（每 768Mi 折算 1 个，上限 nproc），小机器退回单线程
+- **编译失败不再拆掉已装模块** - `postinst` 原先在同版本重装时先 `dkms remove --all`、再逐个内核 `build` + `install`，编译一失败各内核的 `firewall.ko` 已被删掉，升级动作把可用部署变成无防火墙；现在复用树内条目、先对所有内核 `build`、全部跑完才 `install`，只有一个都没装成且当前内核也无旧模块时才判失败；已加载的旧模块只在当前内核装了新模块时才重新加载
+- **部署失败不再卸载包** - `deploy.sh` 在 `apt install` 失败时原先执行 `dpkg --remove`，把守护进程、单元文件与各内核 `.ko` 一并清掉；现保留待配置状态（重跑脚本即可重新 `configure`），彻底卸载交由人工 `dpkg --purge`
+
 ## v2.6.0 - 2026-11-21 全栈稳定性大修（287 commits, 380 files, +34123/-3961）
 
 本轮以 AI 协作多轮扫描驱动，系统性修复内核模块竞态、守护进程并发安全、情报源可靠性、前端实时性与 CI 门禁。DEFECTS.md 从 97 条已知缺陷归零至无已知可复现缺陷；集成测试 22 例在 QEMU + 7.0.0-43 上全过。

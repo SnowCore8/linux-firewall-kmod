@@ -8,9 +8,16 @@ KVER  ?= $(if $(KERNELRELEASE),$(KERNELRELEASE),$(shell uname -r))
 KDIR  := /lib/modules/$(KVER)/build
 PWD   := $(shell pwd)
 
+# 并发度按内存折算，上限是 nproc。DKMS 3.x 会给顶层 make 自动补 -j$(nproc)，递归 make
+# 又继承同一个 jobserver：890Mi 的机器上两个 cc1 同时跑会被 OOM killer 杀掉，而
+# make.log 里只有 "Killed signal terminated program cc1" 加一句 Error 1，看不出是内存
+# 不足。命令行 -j 覆盖继承来的 jobserver，所以并发度在这一层定下来。每 768Mi 内存折 1
+# 个 job：小机器退回 -j1，大机器仍能用满核数。
+JOBS  := $(shell n=$$(nproc); m=$$(awk '/^MemTotal:/{print int($$2/786432)}' /proc/meminfo); [ "$$m" -lt 1 ] && m=1; [ "$$m" -gt "$$n" ] && m=$$n; echo $$m)
+
 .PHONY: modules clean
 modules:
-	$(MAKE) -C $(KDIR) M=$(PWD)/src/kernel-module modules
+	$(MAKE) -j$(JOBS) -C $(KDIR) M=$(PWD)/src/kernel-module modules
 
 clean:
 	$(MAKE) -C $(KDIR) M=$(PWD)/src/kernel-module clean

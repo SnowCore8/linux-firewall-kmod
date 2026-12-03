@@ -17,42 +17,63 @@ for stale in /var/lib/dkms/"$PKG"/*; do
 done
 find "/var/lib/dkms/$PKG" -maxdepth 1 -xtype l -delete 2>/dev/null || true
 
-# 同版本重装时先清掉 DKMS 树残留，否则 dkms add 报 "DKMS tree already contains"。
-if dkms status -m "$PKG" -v "$VERSION" 2>/dev/null | grep -q .; then
-    dkms remove -m "$PKG" -v "$VERSION" --all 2>/dev/null || true
-    # dkms remove 失败时按 DKMS 的目录布局（<pkg>/<version>）兜底清理，
-    # 并清掉因此悬空的 kernel-* 链接，否则 dkms add 仍会撞已有条目。
-    rm -rf "/var/lib/dkms/$PKG/$VERSION"
-    find "/var/lib/dkms/$PKG" -maxdepth 1 -xtype l -delete 2>/dev/null || true
-fi
-
-# 版本升级时旧模块仍驻留内存；不卸载则 modprobe 被跳过，新编的 .ko 不会生效。
-if lsmod | grep -q '^firewall '; then
-    rmmod firewall 2>/dev/null || true
-fi
-
+# 同版本重装时 DKMS 树里已有该版本条目，其 source 符号链接指向 dpkg 刚覆盖过的
+# /usr/src/linux-firewall-kmod-$VERSION（内容已是新的），直接复用该条目即可。
+# 不能用 dkms remove 先清：那会把各内核上已装好的 .ko 一并删掉，紧随其后的编译
+# 只要失败（小内存机器被 OOM killer 杀掉就会失败），升级动作就把原本可用的模块
+# 拆没了，重启后内核侧再无防火墙。
 echo "为所有已安装头文件的内核编译内核模块..."
-dkms add -m "$PKG" -v "$VERSION"
+if ! dkms status -m "$PKG" -v "$VERSION" 2>/dev/null | grep -q .; then
+    dkms add -m "$PKG" -v "$VERSION"
+fi
 
 # 双内核机器（升级后仍可回退）与当前内核都需要 firewall.ko：只给当前内核 build/install
 # 会让另一内核（尤其回退内核）缺模块，服务在该内核上起不来。单个内核头文件缺失或编译
-# 失败只告警跳过，不拖垮整次安装；但一个都没装成时模块必然加载不了，按失败处理。
-installed=0
+# 失败只告警跳过，不拖垮整次安装。
+#
+# 先对所有内核 build、全部跑完再 install：build 不碰已安装的 .ko，install 才替换。
+# 反过来先删后编的话，一个内核编译失败就会把该内核已有的模块清空。
+built=()
+cur_kernel="$(uname -r)"
 for build_dir in /lib/modules/*/build; do
     [ -d "$build_dir" ] || continue
     kernel_dir="${build_dir%/build}"
     kernel="${kernel_dir##*/}"
-    if dkms build -m "$PKG" -v "$VERSION" -k "$kernel" \
-        && dkms install -m "$PKG" -v "$VERSION" -k "$kernel" --force; then
-        installed=$((installed + 1))
+    if dkms build --force -m "$PKG" -v "$VERSION" -k "$kernel"; then
+        built+=("$kernel")
     else
-        echo "WARNING: 内核 $kernel 的 DKMS 编译/安装失败，已跳过"
+        echo "WARNING: 内核 $kernel 的 DKMS 编译失败，已跳过"
+    fi
+done
+
+installed=0
+installed_cur=0
+for kernel in ${built[@]+"${built[@]}"}; do
+    if dkms install --force -m "$PKG" -v "$VERSION" -k "$kernel"; then
+        installed=$((installed + 1))
+        if [ "$kernel" = "$cur_kernel" ]; then
+            installed_cur=1
+        fi
+    else
+        echo "WARNING: 内核 $kernel 的 DKMS 安装失败，已跳过"
     fi
 done
 
 if [ "$installed" -eq 0 ]; then
-    echo "ERROR: 没有任何内核成功安装 firewall 模块，请先安装 linux-headers-\$(uname -r)"
-    exit 1
+    # 一个都没装成时先看当前内核是否还有旧模块可用：有就保留现状，让升级失败
+    # 退化成「版本没变」而不是「机器没有防火墙」；一个都没有才按失败处理。
+    if ls /lib/modules/"$cur_kernel"/updates/dkms/firewall.ko* >/dev/null 2>&1; then
+        echo "WARNING: 内核模块编译全部失败，保留 $cur_kernel 上已安装的旧模块"
+    else
+        echo "ERROR: 没有任何内核成功安装 firewall 模块，请先安装 linux-headers-\$(uname -r)"
+        exit 1
+    fi
+fi
+
+# 装了当前内核的新模块就得重新加载才生效：旧模块还驻留内存时 modprobe 会被跳过，
+# 跑的还是旧代码。没装成新模块时不动内存里已有的旧模块。
+if [ "$installed_cur" -eq 1 ] && lsmod | grep -q '^firewall '; then
+    rmmod firewall 2>/dev/null || true
 fi
 
 if ! lsmod | grep -q '^firewall '; then
