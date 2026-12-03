@@ -13,7 +13,10 @@ Package: linux-firewall-kmod
 # any：守护进程二进制与 DKMS 模块都按构建机架构产出。硬编码 amd64 会让 arm64 等
 # 机器构建出的包带着错误架构标签（安装时被 dpkg 拒绝或误装）。
 Architecture: any
-Depends: ${misc:Depends}, ${shlibs:Depends}, dkms, build-essential, linux-headers-generic | linux-headers-amd64
+# HWE 机器上 linux-headers-generic 指向 GA 旧内核（如 6.8.0-151），而实际运行的是 HWE
+# 内核（如 7.0.0-44）。HWE meta 排在前面才会成为依赖的满足者，否则卸载那个已无用的
+# GA header 时 apt 会把本包一起 purge 掉。
+Depends: ${misc:Depends}, ${shlibs:Depends}, dkms, build-essential, linux-headers-generic-hwe-24.04 | linux-headers-generic | linux-headers-amd64
 Description: Linux kernel module firewall with real-time IP banning
  Firewall bans at packet level in kernel space via netfilter hooks, with a
  userspace daemon that reads logs, decides, and pushes ban/whitelist commands

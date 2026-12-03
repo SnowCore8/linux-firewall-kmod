@@ -71,6 +71,7 @@
 - **DKMS 并发度按内存折算** - DKMS 3.x 会给顶层 `make` 自动补 `-j$(nproc)`，递归 make 继承同一个 jobserver，890Mi 的机器上两个 `cc1` 同时跑被 OOM killer 杀掉，`make.log` 只留一句 `Killed signal terminated program cc1`。`Makefile.dkms` 现在显式给子 make 传 `-j`（每 768Mi 折算 1 个，上限 nproc），小机器退回单线程
 - **编译失败不再拆掉已装模块** - `postinst` 原先在同版本重装时先 `dkms remove --all`、再逐个内核 `build` + `install`，编译一失败各内核的 `firewall.ko` 已被删掉，升级动作把可用部署变成无防火墙；现在复用树内条目、先对所有内核 `build`、全部跑完才 `install`，只有一个都没装成且当前内核也无旧模块时才判失败；已加载的旧模块只在当前内核装了新模块时才重新加载
 - **部署失败不再卸载包** - `deploy.sh` 在 `apt install` 失败时原先执行 `dpkg --remove`，把守护进程、单元文件与各内核 `.ko` 一并清掉；现保留待配置状态（重跑脚本即可重新 `configure`），彻底卸载交由人工 `dpkg --purge`
+- **HWE 机器上依赖落到 GA 旧内核** - `Depends` 原先是 `linux-headers-generic | linux-headers-amd64`，而 HWE 机器上 `linux-headers-generic` 指向 GA 旧内核（如 6.8.0-151），卸载这个已无用的 header 时 apt 会连带把本包一起 purge；现在 HWE meta 排在前面，依赖由与实际运行内核配套的 header 满足，多余 header 可安全卸载
 
 ## v2.6.0 - 2026-11-21 全栈稳定性大修（287 commits, 380 files, +34123/-3961）
 
